@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-11-30
+
+The Parts view: the Data tab opens on one row per part, from every row of
+the build. One Export to Excel, for the Parts table (to fill in and bring
+back) or the rows. Per-part plots from every row.
+
 ### Added
 
 - **The Parts view.** The Data tab opens on one row per part (when the build
@@ -52,7 +58,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Export to Excel's Summary (one row per key) and its "Current view" start
   are gone: the Parts table replaces the summary. Macros recorded with a
   Summary export still run it.
-
 - **One point per group from every row.** A 2D Scatter with **One point per**
   and a Mean ± SD plot work out their numbers from every row of their layers,
   read one layer at a time in the background, instead of from the up to
@@ -68,9 +73,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Saved to the plot library, a per-group plot keeps its groups' numbers
   (plot format 2, read by this version and later; plots of rows keep
   format 1).
-- **Excel created** shows the workbook's path on one line (the message
-  widens to fit it) and has an **Open folder** button beside OK that opens
-  the folder with the workbook selected (Explorer, Finder).
 - The Help window's footer reads "OHPAL AMPM Viewer" and the version.
 
 ## [2.4.0] - 2026-11-27
@@ -977,7 +979,8 @@ Initial release.
   `Ctrl+C` forces quit).
 - Documentation: GUI user guide (`docs/APP.md`), README, and pipeline docs.
 
-[Unreleased]: https://github.com/Obbaron/ohpal/compare/v2.4.0...HEAD
+[Unreleased]: https://github.com/Obbaron/ohpal/compare/v2.5.0...HEAD
+[2.5.0]: https://github.com/Obbaron/ohpal/compare/v2.4.0...v2.5.0
 [2.4.0]: https://github.com/Obbaron/ohpal/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/Obbaron/ohpal/compare/v2.2.1...v2.3.0
 [2.2.1]: https://github.com/Obbaron/ohpal/compare/v2.2.0...v2.2.1
