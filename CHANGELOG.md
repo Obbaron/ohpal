@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Excel created** shows the workbook's path on one line (the message
+  widens to fit it) and has an **Open folder** button beside OK that opens
+  the folder with the workbook selected (Explorer, Finder).
+- The Help window's footer reads "OHPAL AMPM Viewer" and the version.
+
 ## [2.4.0] - 2026-11-27
 
 One point per part on a 2D Scatter, with trend lines, marker shapes,

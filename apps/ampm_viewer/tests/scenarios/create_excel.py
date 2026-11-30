@@ -22,7 +22,9 @@ def light_copy(name, *, dhxml=True, csv=True, config=True):
     return d
 w = MainWindow(); w.show(); c = w.controller
 told, asked = [], []
-cmod._tell = lambda parent, title, text, **k: told.append((title, text))
+# (the file shown on the card is its own line: kept here with the text)
+cmod._tell = lambda parent, title, text, **k: told.append(
+    (title, f"{k['path']} {text}" if k.get("path") else text))
 cmod._ask = lambda parent, title, text, **k: (asked.append(title), True)[1]
 saves = []          # (suggested path, filter) of each save dialog
 def run(d, save_as=None):
@@ -76,4 +78,37 @@ d5 = light_copy("JR_cfg"); (d5 / "sub").mkdir(); shutil.move(str(next(d5.glob("*
 (d5 / "config.toml").write_text("[paths]\nsource = 'x'\nparts_csv = 'sub/parts.csv'\n")
 title, text = run(d5); r5 = sheet(d5 / "JR_cfg.xlsx")
 assert title == "Excel created" and len(r5[0]) == len(rows[0]), (title, len(r5[0]), len(rows[0]))
+# 7. the card: the file on one line however long (the card widens), Open folder
+# beside OK showing it in its folder, the note (reduced template) under it
+from PyQt6.QtGui import QFontMetrics
+from ampm_viewer.shell import message_dialog
+revealed = []
+message_dialog.reveal = lambda path: revealed.append(Path(path))
+room = int(w.screen().availableGeometry().width() * 0.85) - 40
+deep = d / "JR351_20261109_Fares" / "JR351_20261109_Fares.xlsx"
+card = message_dialog.CardMessage("Excel created", "", w, path=deep)
+card.show(); app.processEvents()
+lab = card.path_label
+fm = QFontMetrics(lab.font())
+assert fm.horizontalAdvance(lab.text()) < room, "(a path that fits this screen)"
+assert not lab.wordWrap() and lab.text() == str(deep), lab.text()
+assert lab.width() >= max(fm.horizontalAdvance(lab.text()), lab.sizeHint().width()), (
+    lab.width(), lab.sizeHint().width())
+huge = message_dialog.CardMessage("Excel created", "", w, path=d / ("x" * 400 + ".xlsx"))
+assert huge.path_label.wordWrap() and huge.path_label.minimumWidth() == room, "wider than the screen: wraps"
+ok = [b for b in card.findChildren(type(card.folder_button)) if b.text() == "OK"][0]
+assert card.folder_button.text() == "Open folder"
+assert card.folder_button.mapTo(card, card.folder_button.rect().topRight()).x() < ok.mapTo(card, ok.rect().topLeft()).x()
+assert not card.folder_button.autoDefault() and ok.isDefault(), "Enter is still OK"
+card.folder_button.click(); app.processEvents()
+assert revealed == [deep] and card.result() == 1, (revealed, card.result())
+note = message_dialog.CardMessage("Excel created", "the reduced template", w, path=deep)
+bodies = [x for x in note.findChildren(type(lab)) if x.text() == "the reduced template"]
+assert bodies and not bodies[0].isHidden()
+plain = message_dialog.CardMessage("Notice", "Just text.", w)
+assert plain.path_label is None and plain.folder_button is None
+# 8. Help names the app with OHPAL and its version
+import ampm_viewer
+from ampm_viewer.shell.help_window import HelpWindow
+assert HelpWindow(w).version.text() == f"OHPAL AMPM Viewer {ampm_viewer.__version__}"
 print("CREATE-EXCEL CHECKS PASS"); c.shutdown()

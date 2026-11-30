@@ -16,6 +16,9 @@ Makes the samples-template workbook for one build, without opening the build.
    file of that name is already there, the save window asks before
    replacing it.
 
+When it is made, a message shows where the workbook is; **Open folder** opens
+that folder with the workbook selected.
+
 What goes into it depends on what the folder contains:
 
 | Found | Result |

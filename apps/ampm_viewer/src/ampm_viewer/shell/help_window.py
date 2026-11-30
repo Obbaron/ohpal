@@ -238,7 +238,7 @@ class HelpWindow(DraggableCard, QWidget):
         sl.addWidget(self.count)
         from . import crash
 
-        self.version = QLabel(f"AMPM Viewer {crash.version()}")
+        self.version = QLabel(f"OHPAL AMPM Viewer {crash.version()}")
         self.version.setStyleSheet(_MUTED_QSS)
         self.version.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse)

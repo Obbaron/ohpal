@@ -235,10 +235,10 @@ class AppController(QObject):
     def _on_template_done(self, result) -> None:
         out, kind = result
         note = ("" if kind == "full" else
-                " No BuildStarted .dhxml was found, so this is the reduced "
+                "No BuildStarted .dhxml was found, so this is the reduced "
                 "template: part positions from the parts CSV, without bounds.")
         self._window.set_status(f"Created {out.name} in {out.parent}.")
-        _tell(self._window, "Excel created", f"{out}{note}")
+        _tell(self._window, "Excel created", note, path=out)
 
     def _on_template_error(self, message: str) -> None:
         self._window.set_status("The Excel was not created.")
