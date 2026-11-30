@@ -18,7 +18,9 @@ Press **Save to plot library** on the plot's toolbar and give it a name. The
 library keeps:
 
 - the plot's data: the rows it draws and only the columns it uses (its axes,
-  colour, grouping, and the part and layer shown on hover);
+  colour, grouping, and the part and layer shown on hover). A plot of one
+  point per group keeps its groups' numbers (worked out from every row), so
+  it opens in AMPM Viewer 2.5 or later only;
 - everything about its look: the title, styling, colour map and range, and
   its toolbar options;
 - where it came from: the build's name and when it was saved.

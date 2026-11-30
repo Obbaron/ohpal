@@ -10,6 +10,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **One point per group from every row.** A 2D Scatter with **One point per**
+  and a Mean ± SD plot work out their numbers from every row of their layers,
+  read one layer at a time in the background, instead of from the up to
+  1,000,000 rows other plots sample. The plot shows how far it has got, with
+  Cancel (a cancelled plot draws nothing, and offers Read again). A column
+  change re-reads only plots that use that column. Calculated columns that
+  aggregate across layers (a per-part mean, a filter against the build's
+  mean) are worked out over all of them, as if the whole span were read at
+  once.
+- **Text values of a group: the most common.** A per-group plot's text colour,
+  shape and label take each group's most common value (was: its first). When
+  a group's rows differ, its tooltip and the status bar say so.
+- Saved to the plot library, a per-group plot keeps its groups' numbers
+  (plot format 2, read by this version and later; plots of rows keep
+  format 1).
 - **Excel created** shows the workbook's path on one line (the message
   widens to fit it) and has an **Open folder** button beside OK that opens
   the folder with the workbook selected (Explorer, Finder).

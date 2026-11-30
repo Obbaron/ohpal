@@ -902,20 +902,6 @@ def _extras(spec, drawn, every=None):
     return symbols, shape_legend, texts
 
 
-def _group_firsts(df, group: str, cols, groups):
-    """``groups`` (a table with one row per ``group`` value) with each of
-    ``cols`` (other columns of ``df``) as its group's first non-empty value."""
-    import polars as pl
-
-    cols = [c for c in dict.fromkeys(cols) if c and c != group and c in df.columns
-            and c not in groups.columns]
-    if not cols:
-        return groups
-    firsts = df.filter(pl.col(group).is_not_null()).group_by(group).agg(
-        *[pl.col(c).drop_nulls().first() for c in cols])
-    return groups.join(firsts, on=group, how="left")
-
-
 # -- trend line ---------------------------------------------------------
 @dataclass
 class Fit:
@@ -1018,13 +1004,80 @@ def _stat_expr(col: str, stat: str):
     }.get(stat, c.mean())
 
 
-def build_per(df, spec, *, cmap: str = DEFAULT_COLORMAP, scale: str = "linear",
-              crange: tuple | None = None) -> RenderData:
-    """A 2D scatter with one point per value of ``spec.per`` (a part, a
-    specimen): X and Y are that group's ``x_stat`` / ``y_stat`` (mean, median,
-    SD, CoV in %, min, max) over its rows of the X and Y columns. Rows in no
-    group (null, DBSCAN's "noise") are left out. A colour column is the
-    group's mean (numbers) or first value (text)."""
+@dataclass
+class Grouped:
+    """A one-point-per-group plot's numbers, worked out from every row of its
+    layers (``partsummary`` / ``spanshape``, layer by layer) instead of from
+    rows held in memory: what ``build_per`` / ``build_meansd`` draw in place of
+    a frame. ``table`` is ``per_table``'s (``kind`` "per") or
+    ``meansd_table``'s ("meansd") result. ``notes``: things to tell the user
+    (groups with mixed text values, layers not built, calculations that
+    couldn't be worked out). ``rows``: the rows it was made from."""
+
+    kind: str
+    table: Any
+    rows: int = 0
+    layers: tuple = ()
+    notes: tuple = ()
+
+    @property
+    def height(self) -> int:  # (a frame's attribute, for "is it empty?")
+        return self.table.height
+
+    def estimated_size(self) -> int:
+        return self.table.estimated_size()
+
+
+# Columns of a per-group table: whether X / Y have one value in every group,
+# and (``f"{column}{MIXED}"``) how many values a text column has in a group.
+CONST_X, CONST_Y = "__cx", "__cy"
+MIXED = "\x1fvalues"
+GROUP_VALUE = "\x1fgroup:"   # a meansd table's per-group columns, on each sample row
+
+
+def _group_modes(df, group: str, cols, groups):
+    """``groups`` (one row per ``group`` value) with each of ``cols`` (text,
+    or anything shown as a category: a shape, a label) as its group's most
+    common non-empty value, ties to the value first in natural order, and
+    ``f"{c}{MIXED}"``, how many different values it has there."""
+    import polars as pl
+
+    from .partsummary import _natural_expr
+
+    cols = [c for c in dict.fromkeys(cols) if c and c != group and c in df.columns
+            and c not in groups.columns]
+    for c in cols:
+        counts = (df.filter(pl.col(group).is_not_null() & pl.col(c).is_not_null())
+                  .group_by([group, c]).len()
+                  .with_columns(_natural_expr(c).alias("__nat"))
+                  .sort(["len", "__nat"], descending=[True, False]))
+        top = counts.group_by(group, maintain_order=True).agg(
+            pl.col(c).first(), pl.len().cast(pl.UInt32).alias(f"{c}{MIXED}"))
+        groups = groups.join(top, on=group, how="left", nulls_equal=True).with_columns(
+            pl.col(f"{c}{MIXED}").fill_null(0))
+    return groups
+
+
+def _keep_groups(df, group: str, sample: str | None = None):
+    """Rows in a group (not null, not DBSCAN's "noise"), and with ``sample``
+    in a sample too."""
+    import polars as pl
+
+    keep = pl.col(group).is_not_null()
+    if not df[group].dtype.is_numeric():
+        keep = keep & (pl.col(group).cast(pl.Utf8) != "noise")
+    if sample and sample in df.columns:
+        keep = keep & pl.col(sample).is_not_null()
+        if not df[sample].dtype.is_numeric():
+            keep = keep & (pl.col(sample).cast(pl.Utf8) != "noise")
+    return keep
+
+
+def per_table(df, spec):
+    """``build_per``'s table from rows: one row per ``spec.per`` group with
+    ``PER_X`` / ``PER_Y`` (its ``x_stat`` / ``y_stat``), ``PER_N`` (rows),
+    ``CONST_X`` / ``CONST_Y``, a numeric colour's mean, and the most common
+    value of a text colour, the shape and label columns (``_group_modes``)."""
     import polars as pl
 
     group = spec.per
@@ -1034,37 +1087,49 @@ def build_per(df, spec, *, cmap: str = DEFAULT_COLORMAP, scale: str = "linear",
     for c in (spec.x, spec.y):
         if not df[c].dtype.is_numeric():
             raise ValueError(f"{c!r} isn't a numeric column.")
-    keep = pl.col(group).is_not_null()
-    if not df[group].dtype.is_numeric():
-        keep = keep & (pl.col(group).cast(pl.Utf8) != "noise")
+    keep = _keep_groups(df, group)
     color = spec.color
     by_color = bool(color) and color != group
+    color_numeric = by_color and df[color].dtype.is_numeric()
     sub = df.filter(keep).select(
         pl.col(group), pl.col(spec.x).cast(pl.Float64).alias("__x0"),
         pl.col(spec.y).cast(pl.Float64).alias("__y0"),
-        *([pl.col(color).alias("__c0")] if by_color else []))
-    color_numeric = by_color and df[color].dtype.is_numeric()
+        *([pl.col(color).alias("__c0")] if color_numeric else []))
     groups = sub.group_by(group).agg(
         _stat_expr("__x0", spec.x_stat).alias(PER_X),
         _stat_expr("__y0", spec.y_stat).alias(PER_Y),
         pl.len().alias(PER_N),
-        pl.col("__x0").filter(pl.col("__x0").is_finite()).n_unique().alias("__ux"),
-        pl.col("__y0").filter(pl.col("__y0").is_finite()).n_unique().alias("__uy"),
-        *([(pl.col("__c0").mean() if color_numeric
-            else pl.col("__c0").drop_nulls().first()).alias(color)]
-          if by_color else []),
-    ).filter(pl.col(PER_X).is_not_null() & pl.col(PER_X).is_finite()
-             & pl.col(PER_Y).is_not_null() & pl.col(PER_Y).is_finite())
+        (pl.col("__x0").filter(pl.col("__x0").is_finite()).n_unique() <= 1).alias(CONST_X),
+        (pl.col("__y0").filter(pl.col("__y0").is_finite()).n_unique() <= 1).alias(CONST_Y),
+        *([pl.col("__c0").mean().alias(color)] if color_numeric else []),
+    )
+    texts = [color] if by_color and not color_numeric else []
+    return _group_modes(df.filter(keep), group, [*texts, spec.shape_by, spec.label_by],
+                        groups)
+
+
+def build_per(df, spec, *, cmap: str = DEFAULT_COLORMAP, scale: str = "linear",
+              crange: tuple | None = None) -> RenderData:
+    """A 2D scatter with one point per value of ``spec.per`` (a part, a
+    specimen): X and Y are that group's ``x_stat`` / ``y_stat`` (mean, median,
+    SD, CoV in %, min, max) over its rows of the X and Y columns. Rows in no
+    group (null, DBSCAN's "noise") are left out. A colour column is the
+    group's mean (numbers) or most common value (text), as are the shape and
+    label columns. ``df``: rows, or a ``Grouped`` worked out from every row."""
+    import polars as pl
+
+    groups = df.table if isinstance(df, Grouped) else per_table(df, spec)
+    group = spec.per
+    groups = groups.filter(pl.col(PER_X).is_not_null() & pl.col(PER_X).is_finite()
+                           & pl.col(PER_Y).is_not_null() & pl.col(PER_Y).is_finite())
     order = sorted(range(groups.height),
                    key=lambda i: _natural_key(groups[group][i]))
     groups = groups[order] if order else groups
     groups = groups.with_columns(pl.col(group).alias(PER_GROUP))
-    groups = _group_firsts(df.filter(keep), group,
-                           [spec.shape_by, spec.label_by], groups)
     # A column with one value in every group (a per-part measurement) is
     # named plainly: its statistic is just that value.
-    const_x = groups.height > 0 and bool((groups["__ux"] <= 1).all())
-    const_y = groups.height > 0 and bool((groups["__uy"] <= 1).all())
+    const_x = groups.height > 0 and bool(groups[CONST_X].all())
+    const_y = groups.height > 0 and bool(groups[CONST_Y].all())
     labels = (stat_label(spec.x_stat, spec.x, const_x),
               stat_label(spec.y_stat, spec.y, const_y))
     n = groups.height
@@ -1139,6 +1204,54 @@ def value_label(columns) -> str:
     return ", ".join(cols)
 
 
+def meansd_table(df, spec, sample: str | None = None):
+    """``build_meansd``'s table from rows: one row per sample (part) of each
+    group (or per group, with no ``sample``): ``MS_X`` (the mean of its
+    rows' X), ``__v0``... (the mean of each value column), ``__c`` (a numeric
+    colour's mean); and, the same on every row of a group, its most common
+    text colour, shape and label value (``_group_modes``)."""
+    import polars as pl
+
+    values = spec.values
+    group = spec.group_by
+    if not group:
+        raise ValueError("Choose a column to group by (one point per group).")
+    for ch in [spec.x, group, *values, spec.color]:
+        if ch and ch not in df.columns:
+            raise KeyError(f"Column {ch!r} is not in the data.")
+    for c in [spec.x, *values]:
+        if not df[c].dtype.is_numeric():
+            raise ValueError(f"{c!r} isn't a numeric column.")
+    keys = [group]
+    if sample and sample != group and sample in df.columns:
+        keys.append(sample)
+    keep = _keep_groups(df, group, sample)
+    color = spec.color
+    by_color = bool(color) and color != group  # else: none, or the group itself
+    color_numeric = by_color and df[color].dtype.is_numeric()
+    sub = df.filter(keep).select(
+        *keys, pl.col(spec.x).cast(pl.Float64).alias("__x0"),
+        *[pl.col(c).cast(pl.Float64).alias(f"__r{i}") for i, c in enumerate(values)],
+        *([pl.col(color).alias("__c0")] if color_numeric else []))
+
+    def finite_mean(c):
+        col = pl.col(c)
+        return col.filter(col.is_finite()).mean()
+
+    per_sample = sub.group_by(keys).agg(
+        finite_mean("__x0").alias(MS_X),
+        *[finite_mean(f"__r{i}").alias(f"__v{i}") for i in range(len(values))],
+        *([pl.col("__c0").mean().alias("__c")] if color_numeric else []),
+    )
+    texts = [color] if by_color and not color_numeric else []
+    groups = per_sample.select(group).unique()
+    modes = _group_modes(df.filter(keep), group, [*texts, spec.shape_by, spec.label_by],
+                         groups)
+    # (prefixed: a text column may be the sample column itself)
+    modes = modes.rename({c: f"{GROUP_VALUE}{c}" for c in modes.columns if c != group})
+    return per_sample.join(modes, on=group, how="left", nulls_equal=True)
+
+
 def build_meansd(df, spec, *, sample: str | None = None,
                  cmap: str = DEFAULT_COLORMAP, scale: str = "linear",
                  crange: tuple | None = None) -> RenderData:
@@ -1153,49 +1266,18 @@ def build_meansd(df, spec, *, sample: str | None = None,
     sample's value in every value column (``spec.values``): the mean, the
     sample SD (n - 1) and n are over those. X is the mean of the samples' X.
     Points in no sample (no part, or DBSCAN's "noise") are left out.
-    A colour column is the group's mean (numbers) or first value (text)."""
+    A colour column is the group's mean (numbers) or most common value
+    (text), as are the shape and label columns. ``df``: rows, or a
+    ``Grouped`` worked out from every row."""
     import polars as pl
 
     values = spec.values
     group = spec.group_by
-    if not group:
-        raise ValueError("Choose a column to group by (one point per group).")
-    for ch in [spec.x, group, *values, spec.color]:
-        if ch and ch not in df.columns:
-            raise KeyError(f"Column {ch!r} is not in the data.")
-    for c in [spec.x, *values]:
-        if not df[c].dtype.is_numeric():
-            raise ValueError(f"{c!r} isn't a numeric column.")
-
-    keys = [group]
-    if sample and sample != group and sample in df.columns:
-        keys.append(sample)
-    keep = pl.col(group).is_not_null()
-    if sample and sample in df.columns:
-        # Points in no part (null) or DBSCAN's "noise" are no sample.
-        keep = keep & pl.col(sample).is_not_null()
-        if not df[sample].dtype.is_numeric():
-            keep = keep & (pl.col(sample).cast(pl.Utf8) != "noise")
+    per_sample = (df.table if isinstance(df, Grouped)
+                  else meansd_table(df, spec, sample))
     color = spec.color
-    by_color = bool(color) and color != group  # else: none, or the group itself
-    sub = df.filter(keep).select(
-        *keys, pl.col(spec.x).cast(pl.Float64).alias("__x0"),
-        *[pl.col(c).cast(pl.Float64).alias(f"__r{i}") for i, c in enumerate(values)],
-        *([pl.col(color).alias("__c0")] if by_color else []))
-
-    def finite_mean(c):
-        col = pl.col(c)
-        return col.filter(col.is_finite()).mean()
-
-    def reduce(c, numeric):
-        return pl.col(c).mean() if numeric else pl.col(c).drop_nulls().first()
-
-    color_numeric = bool(color) and df[color].dtype.is_numeric()
-    per_sample = sub.group_by(keys).agg(
-        finite_mean("__x0").alias(MS_X),
-        *[finite_mean(f"__r{i}").alias(f"__v{i}") for i in range(len(values))],
-        *([reduce("__c0", color_numeric).alias("__c")] if by_color else []),
-    )
+    by_color = bool(color) and color != group
+    color_numeric = by_color and "__c" in per_sample.columns
     vcols = [f"__v{i}" for i in range(len(values))]
     long = per_sample.unpivot(index=[group], on=vcols, value_name="__val")
     stats = long.filter(pl.col("__val").is_not_null()).group_by(group).agg(
@@ -1206,8 +1288,11 @@ def build_meansd(df, spec, *, sample: str | None = None,
     first = [pl.col(MS_X).mean().alias(MS_X),
              pl.col(MS_X).std(ddof=1).alias(MS_X_SD),
              pl.col(MS_X).count().alias(MS_X_N)]
-    if by_color:
-        first.append(reduce("__c", color_numeric).alias(color))
+    if color_numeric:
+        first.append(pl.col("__c").mean().alias(color))
+    # (the group's own values, on each of its sample rows)
+    first += [pl.col(c).first().alias(c[len(GROUP_VALUE):]) for c in per_sample.columns
+              if c.startswith(GROUP_VALUE)]
     groups = (per_sample.group_by(group).agg(*first)
               .join(stats, on=group, how="inner")
               .filter(pl.col(MS_X).is_not_null() & pl.col(MS_X).is_finite()
@@ -1216,8 +1301,6 @@ def build_meansd(df, spec, *, sample: str | None = None,
         _natural_key(groups[group][i])))
     groups = groups[order] if order else groups
     groups = groups.with_columns(pl.col(group).alias(MS_GROUP))
-    groups = _group_firsts(df.filter(keep), group,
-                           [spec.shape_by, spec.label_by], groups)
 
     n = groups.height
     if n == 0:
@@ -1246,6 +1329,169 @@ def build_meansd(df, spec, *, sample: str | None = None,
                       err=err.astype("float32"), fit=fit, symbols=symbols,
                       shape_legend=shape_legend, texts=texts,
                       err_x=None if err_x is None else err_x.astype("float32"))
+
+
+# -- per-group plots from every row (the summary engine) ------------------
+def group_request(spec, *, sample: str | None) -> dict:
+    """What a one-point-per-group plot needs summarised from every row
+    (``controller.start_summary``): ``keys``, ``numeric`` and ``text``
+    columns, and ``collect``: columns whose values must be gathered whole (a
+    median can't be combined layer by layer). ``sample``: the part column of
+    a Mean ± SD plot (None: the build has no parts)."""
+    if spec.is_meansd:
+        group = spec.group_by
+        keys = (group, sample) if sample and sample != group else (group,)
+        numeric = [spec.x, *spec.values]
+        collect: list = []
+    else:
+        group = spec.per
+        keys = (group,)
+        numeric = [spec.x, spec.y]
+        collect = [c for c, st in ((spec.x, spec.x_stat), (spec.y, spec.y_stat))
+                   if st == "median"]
+    color = spec.color if spec.color and spec.color != group else None
+    # The colour is summarised both ways; its type decides which is drawn.
+    numeric += [color] if color else []
+    text = [c for c in (color, spec.shape_by, spec.label_by) if c and c not in keys]
+    return {"keys": keys, "numeric": list(dict.fromkeys(c for c in numeric if c)),
+            "text": list(dict.fromkeys(text)), "collect": list(dict.fromkeys(collect))}
+
+
+def grouped_from(result, spec, *, sample: str | None) -> Grouped:
+    """A ``Grouped`` from a finished summary (``spanshape.Result``, made as
+    ``group_request`` asked): the same table ``per_table`` / ``meansd_table``
+    make from rows, from every row of the plot's layers."""
+    import polars as pl
+
+    from . import partsummary as ps
+
+    schema = dict(getattr(result, "schema", None) or {})
+    summary = result.summary
+    req = group_request(spec, sample=sample)
+    keys = list(req["keys"])
+    group = keys[0]
+    table = ps.combine(summary)
+    # Rows in no group (or no sample): left out, as from rows.
+    for k in keys:
+        if k in table.columns:
+            keep = pl.col(k).is_not_null()
+            if table.schema[k] == pl.String:
+                keep = keep & (pl.col(k) != "noise")
+            table = table.filter(keep)
+    color = spec.color if spec.color and spec.color != group else None
+    color_numeric = bool(color) and _numeric(schema.get(color))
+    texts = [c for c in ([color] if color and not color_numeric else [])
+             + [spec.shape_by, spec.label_by] if c]
+
+    def mode_cols(frame):
+        out = []
+        for c in dict.fromkeys(texts):
+            if ps.col(c, "mode") not in frame.columns:
+                continue
+            mode = pl.col(ps.col(c, "mode"))
+            dtype = schema.get(c)
+            if dtype is not None and dtype != pl.String:
+                mode = mode.cast(dtype, strict=False)
+            out += [mode.alias(c), pl.col(ps.col(c, "distinct")).alias(f"{c}{MIXED}")]
+        return out
+
+    if spec.is_meansd:
+        values = spec.values
+        per_sample = table.select(
+            *keys, ps.stat(spec.x, "mean").alias(MS_X),
+            *[ps.stat(v, "mean").alias(f"__v{i}") for i, v in enumerate(values)],
+            *([ps.reduce(color, "mean").alias("__c")] if color_numeric else []))
+        # The group's text values: over its rows in every sample.
+        sub = ps.Summary((group,), (), summary.text,
+                         _in_samples(summary.num, keys).select(ps.LAYER, group, ps.ROWS),
+                         _in_samples(summary.txt, keys).drop([k for k in keys[1:]]))
+        modes = ps.combine(sub)
+        modes = modes.select(group, *mode_cols(modes))
+        for c in dict.fromkeys(texts):
+            if c not in keys[1:]:
+                continue
+            # Coloured, shaped or labelled by the sample column itself: the
+            # group's most common sample (most rows), as from rows.
+            from .partsummary import _natural_expr
+
+            top = (table.select(group, c, pl.col(ps.ROWS).alias("__len"))
+                   .with_columns(_natural_expr(c).alias("__nat"))
+                   .sort(["__len", "__nat"], descending=[True, False])
+                   .group_by(group, maintain_order=True)
+                   .agg(pl.col(c).first(), pl.len().cast(pl.UInt32).alias(f"{c}{MIXED}")))
+            modes = modes.join(top, on=group, how="left", nulls_equal=True)
+        modes = modes.rename({c: f"{GROUP_VALUE}{c}" for c in modes.columns if c != group})
+        out = per_sample.join(modes, on=group, how="left", nulls_equal=True)
+        kind = "meansd"
+    else:
+        values = getattr(result, "values", None)
+        stats = {}
+        for axis, c, st in ((PER_X, spec.x, spec.x_stat), (PER_Y, spec.y, spec.y_stat)):
+            if st == "median":
+                med = values.with_columns(pl.col(group).cast(table.schema[group], strict=False)) \
+                    .group_by(group).agg(_stat_expr(c, "median").alias(axis))
+                stats[axis] = med
+            else:
+                stats[axis] = ps.stat(c, st)
+        exprs = [v.alias(a) for a, v in stats.items() if not hasattr(v, "columns")]
+        out = table.select(
+            group, *exprs, pl.col(ps.ROWS).alias(PER_N),
+            _const(spec.x).alias(CONST_X), _const(spec.y).alias(CONST_Y),
+            *([ps.reduce(color, "mean").alias(color)] if color_numeric else []),
+            *mode_cols(table))
+        for axis, v in stats.items():
+            if hasattr(v, "columns"):
+                out = out.join(v, on=group, how="left", nulls_equal=True)
+        kind = "per"
+    if group in schema and schema[group] != out.schema[group] and _numeric(schema[group]):
+        out = out.with_columns(pl.col(group).cast(schema[group], strict=False))
+    notes = list(result.plan.describe()) if hasattr(result.plan, "describe") else []
+    mixed = [c for c in texts if f"{c}{MIXED}" in out.columns]
+    if spec.is_meansd:
+        groups_of = out.unique(group)
+        prefix = GROUP_VALUE
+    else:
+        groups_of, prefix = out, ""
+    for c in mixed:
+        n = int((groups_of[f"{prefix}{c}{MIXED}"].fill_null(0) > 1).sum())
+        if n:
+            notes.append(f"{n} group{'s' if n != 1 else ''} have mixed {c} values "
+                         "(the most common one is shown)")
+    if getattr(result, "unbuilt", None):
+        notes.append(f"{len(result.unbuilt)} layer(s) not built yet are left out")
+    return Grouped(kind, out, rows=int(summary.num[ps.ROWS].sum() or 0),
+                   layers=tuple(result.layers), notes=tuple(notes))
+
+
+def _numeric(dtype) -> bool:
+    try:
+        return dtype is not None and dtype.is_numeric()
+    except AttributeError:
+        return False
+
+
+def _const(column: str):
+    """True for a group whose finite values of ``column`` are one value (or
+    none), as ``n_unique() <= 1`` over its rows."""
+    import polars as pl
+
+    from . import partsummary as ps
+
+    n = pl.col(ps.col(column, "n"))
+    return (n == 0) | (pl.col(ps.col(column, "min")) == pl.col(ps.col(column, "max")))
+
+
+def _in_samples(frame, keys):
+    """Summary rows of a real sample (not null, not "noise")."""
+    import polars as pl
+
+    for k in keys[1:]:
+        if k in frame.columns:
+            keep = pl.col(k).is_not_null()
+            if frame.schema[k] == pl.String:
+                keep = keep & (pl.col(k) != "noise")
+            frame = frame.filter(keep)
+    return frame
 
 
 def _colors(sub, spec, idx, take, n, cmap, scale, crange):

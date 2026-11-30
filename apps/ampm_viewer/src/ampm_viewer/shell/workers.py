@@ -682,7 +682,7 @@ class SummaryWorker(QObject):
     error = pyqtSignal(str)
 
     def __init__(self, store, layers, *, columns, shaper, keys, numeric=(),
-                 text=(), layer: str = "layer", unbuilt=()) -> None:
+                 text=(), layer: str = "layer", unbuilt=(), collect=()) -> None:
         super().__init__()
         self._store = store
         self._layers = list(layers)
@@ -691,6 +691,7 @@ class SummaryWorker(QObject):
         self._keys, self._numeric, self._text = tuple(keys), tuple(numeric), tuple(text)
         self._layer = layer
         self._unbuilt = list(unbuilt)
+        self._collect = [c for c in collect if c]
         self._cancelled = False
 
     def cancel(self) -> None:
@@ -701,37 +702,15 @@ class SummaryWorker(QObject):
 
     @pyqtSlot()
     def run(self) -> None:
-        from . import partsummary as ps
-        from .spanshape import Result
+        from .spanshape import summarise
 
         try:
-            layers = self._layers
-            acc = ps.Accumulator(self._keys, self._numeric, self._text, layer=self._layer)
-            if not layers:  # nothing built in the span
-                import polars as pl
-
-                self.finished.emit(Result(acc.summary(), self._shaper.plan(pl.DataFrame()),
-                                          [], self._unbuilt))
-                return
-            plan = self._shaper.plan(self._read(layers[0]))
-            total, done = len(layers) * (plan.levels + 1), 0
-            for level in range(1, plan.levels + 1):
-                for layer in layers:
-                    if self._cancelled:
-                        self.finished.emit(None)
-                        return
-                    self._shaper.probe(level, self._read(layer))
-                    done += 1
-                    self.progress.emit(done, total)
-                self._shaper.settle(level)
-            for layer in layers:
-                if self._cancelled:
-                    self.finished.emit(None)
-                    return
-                acc.add(self._shaper.final(self._read(layer)))
-                done += 1
-                self.progress.emit(done, total)
-            self.finished.emit(Result(acc.summary(), plan, layers, self._unbuilt))
+            result = summarise(
+                self._read, self._layers, self._shaper, self._keys, self._numeric,
+                self._text, layer=self._layer, collect=self._collect,
+                unbuilt=self._unbuilt, progress=self.progress.emit,
+                cancelled=lambda: self._cancelled)
+            self.finished.emit(result)
         except Exception as exc:  # noqa: BLE001 - reported, never raised on the thread
             self.error.emit(f"{type(exc).__name__}: {exc}")
 

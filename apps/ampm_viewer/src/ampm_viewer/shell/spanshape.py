@@ -103,12 +103,15 @@ class Result:
     """A finished summary pass: ``summary`` (``partsummary.Summary``, per layer
     and group, after shaping and filtering), the ``plan`` it was shaped with,
     the ``layers`` read and the ``unbuilt`` ones of the span (not in the
-    DataStore yet: left out)."""
+    DataStore yet: left out), the shaped rows' ``schema``, and ``values``: the
+    keys and the columns asked to be gathered whole, every row kept."""
 
     summary: ps.Summary
     plan: Plan
     layers: list
     unbuilt: list = field(default_factory=list)
+    schema: dict = field(default_factory=dict)   # the shaped rows' columns and types
+    values: pl.DataFrame | None = None           # columns gathered whole (``collect``)
 
 
 def _result_type(fn: str, dtype) -> pl.DataType:
@@ -292,3 +295,52 @@ class SpanShaper:
         return (frame.with_columns(keys)
                 .join(table, on=names, how="left", nulls_equal=True, maintain_order="left")
                 .drop(names))
+
+
+def summarise(read: Callable[[object], pl.DataFrame], layers: Sequence, shaper: SpanShaper,
+              keys: Sequence[str], numeric: Sequence[str] = (), text: Sequence[str] = (), *,
+              layer: str = "layer", collect: Sequence[str] = (), unbuilt: Sequence = (),
+              progress: Callable[[int, int], None] | None = None,
+              cancelled: Callable[[], bool] | None = None) -> Result | None:
+    """Summarise the rows of ``layers`` (``read(layer)``: one layer's raw
+    frame) as ``shaper`` shapes them, per group of ``keys``: the plan, a pass
+    per level, then the final pass into a ``partsummary.Accumulator`` (and
+    ``collect``'s columns gathered whole). One layer's rows are held at a
+    time. ``progress(done, total)`` counts layer reads over every pass;
+    ``cancelled()`` is checked before each read: True returns None."""
+    layers = list(layers)
+    keys, collect = tuple(keys), [c for c in collect if c]
+    acc = ps.Accumulator(keys, numeric, text, layer=layer)
+    if not layers:  # nothing built in the span
+        return Result(acc.summary(), shaper.plan(pl.DataFrame()), [], list(unbuilt))
+    plan = shaper.plan(read(layers[0]))
+    total, done = len(layers) * (plan.levels + 1), 0
+
+    def step() -> None:
+        nonlocal done
+        done += 1
+        if progress is not None:
+            progress(done, total)
+
+    for level in range(1, plan.levels + 1):
+        for lay in layers:
+            if cancelled is not None and cancelled():
+                return None
+            shaper.probe(level, read(lay))
+            step()
+        shaper.settle(level)
+    schema, gathered = None, []
+    for lay in layers:
+        if cancelled is not None and cancelled():
+            return None
+        shaped = shaper.final(read(lay))
+        if schema is None and shaped.width:
+            schema = dict(shaped.schema)
+        acc.add(shaped)
+        if collect:  # (only what a median needs, whole)
+            have = [c for c in (*keys, *collect) if c in shaped.columns]
+            gathered.append(shaped.select(have))
+        step()
+    values = pl.concat(gathered, how="diagonal_relaxed") if gathered else None
+    return Result(acc.summary(), plan, layers, list(unbuilt), schema=schema or {},
+                  values=values)

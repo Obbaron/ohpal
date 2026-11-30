@@ -34,9 +34,9 @@ def drain():
     t0 = time.time()
     while time.time() - t0 < 300:
         app.processEvents()
-        if not c._queue and c._current is None and not c._busy:
+        if not c._queue and c._current is None and not c._busy and not c._summary_jobs:
             for _ in range(20): app.processEvents(); time.sleep(0.002)
-            if not c._queue and c._current is None and not c._busy: return
+            if not c._queue and c._current is None and not c._busy and not c._summary_jobs: return
         time.sleep(0.01)
     raise SystemExit("queue never drained")
 
@@ -93,15 +93,17 @@ print("dialog: One point per + statistics (hidden for every row), All layers, tr
 w._open_plot(sp, dlg.span()); drain()
 tab = w._active_plot
 for _ in range(40): app.processEvents()
-assert tab.raw.height <= 1.05 * cmod._PLOT_SAMPLE_ROWS, "a plot's query is sampled"
+# Every row, not a plot's sample (the budget is below this build's rows).
+assert isinstance(tab.raw, plotdata.Grouped) and tab.raw.rows > 2 * cmod._PLOT_SAMPLE_ROWS, \
+    "worked out from every row, layer by layer"
 rows = tab._hover_rows
 n_parts = len(true_mean)
 assert rows.height == n_parts, (rows.height, n_parts)
-shaped = c.shape(tab.raw)
-want = {str(k): v for k, v in shaped.filter(pl.col(pid).is_not_null())
-        .group_by(pid).agg(pl.col(MP).mean()).iter_rows()}
-for g, x, y in rows.select(plotdata.PER_GROUP, plotdata.PER_X, plotdata.PER_Y).iter_rows():
-    assert abs(x - want[str(g)]) < 1e-6 * abs(want[str(g)]), (g, x, want[str(g)])  # (f32 vs f64)
+full_n = dict(full.group_by("part_id").len().iter_rows())
+for g, x, y, n in rows.select(plotdata.PER_GROUP, plotdata.PER_X, plotdata.PER_Y,
+                              plotdata.PER_N).iter_rows():
+    assert abs(x - true_mean[str(g)]) < 1e-6 * abs(true_mean[str(g)]), (g, x, true_mean[str(g)])
+    assert n == full_n[str(g)], "every row of the part"
     assert np.isfinite(y)
 xs, ys = rows[plotdata.PER_X].to_numpy(), rows[plotdata.PER_Y].to_numpy()
 ref = stats.linregress(xs, ys)
@@ -156,7 +158,8 @@ print("element: corner, fields and line style; toolbar toggles it")
 w._open_plot(PlotSpec(kind=SCATTER_2D, x=MP, y="Distortion", per=pid, x_stat="cov", fit=True),
              ("all", None, None)); drain()
 tab2 = w._active_plot
-cov = {str(k): v for k, v in c.shape(tab2.raw).filter(pl.col(pid).is_not_null()).group_by(pid)
+full64 = full.with_columns(pl.col(SRC).cast(pl.Float64))
+cov = {str(k): v for k, v in full64.rename({SRC: MP}).group_by("part_id")
        .agg(100 * pl.col(MP).std() / pl.col(MP).mean()).iter_rows()}
 for g, x in tab2._hover_rows.select(plotdata.PER_GROUP, plotdata.PER_X).iter_rows():
     assert abs(x - cov[str(g)]) < 1e-5 * abs(cov[str(g)]), (g, x, cov[str(g)])
@@ -231,7 +234,6 @@ ws2 = load_workbook(out, read_only=True).active
 got = {str(r[0]): r[1] for r in list(ws2.iter_rows(values_only=True))[1:]}
 for part, m in true_mean.items():
     assert abs(got[part] - m) < 1e-6 * abs(m), (part, got[part], m)
-assert any(abs(want[p] - true_mean[p]) > 1e-9 for p in true_mean), "the plot's sample differs"
 print(f"export: summary from all {raw.height:,} rows ({len(raw.columns)} columns); "
       "per-part means exact")
 

@@ -431,6 +431,10 @@ class PlotTab(QWidget):
         self._bbox = None
         self._axis_labels: list = []
         self._status: QLabel | None = None
+        self._status_button = None       # under it: Cancel / Read again
+        self._status_action = None
+        self._job = None                 # a per-group plot's summary job
+        self._group_sig = None           # ...and what it was made from
 
         # Bar plot visuals (a quad mesh + a baseline x-axis + category labels).
         self._bars = None
@@ -536,8 +540,10 @@ class PlotTab(QWidget):
             return "all layers"
         return f"layer {lo}" if lo == hi else f"layers {lo}–{hi}"
 
-    def set_loading(self, text: str) -> None:
-        self._show_overlay(text)
+    def set_loading(self, text: str, action=None) -> None:
+        """Show ``text`` in place of the plot; ``action``: (label, callback)
+        for a button under it (Cancel, Read again)."""
+        self._show_overlay(text, action)
 
     # -- layer scrubber (Layer Viewer only) ----------------------------
     def _build_scrubber(self) -> None:
@@ -3675,7 +3681,9 @@ class PlotTab(QWidget):
             QTimer.singleShot(0, self.reset_view)
 
     # -- overlay (errors / empty) on top of the canvas -----------------
-    def _show_overlay(self, text: str) -> None:
+    def _show_overlay(self, text: str, action=None) -> None:
+        from PyQt6.QtWidgets import QPushButton
+
         if self._scatter is not None:
             self._scatter.set_data(np.zeros((0, 3), "float32"))
         if self._status is None:
@@ -3684,12 +3692,29 @@ class PlotTab(QWidget):
             self._status.setStyleSheet("color:#5a6472; font-size:13px;")
             self._status.setWordWrap(True)
             self._lay.addWidget(self._status)
+            self._status_button = QPushButton(self)
+            self._status_button.clicked.connect(self._on_status_button)
+            row = QHBoxLayout()
+            row.addStretch(1)
+            row.addWidget(self._status_button)
+            row.addStretch(1)
+            self._lay.addLayout(row)
         self._status.setText(text)
         self._status.setVisible(True)
+        self._status_action = action[1] if action else None
+        if action:
+            self._status_button.setText(action[0])
+        self._status_button.setVisible(bool(action))
+
+    def _on_status_button(self) -> None:
+        if self._status_action is not None:
+            self._status_action()
 
     def _clear_overlay(self) -> None:
         if self._status is not None:
             self._status.setVisible(False)
+            self._status_button.setVisible(False)
+            self._status_action = None
 
     # -- hover tooltip (2D) --------------------------------------------
     def _build_hover_index(self, data) -> None:
@@ -3836,7 +3861,7 @@ class PlotTab(QWidget):
             lines.append(f"SD: {_fmt(sd)}")
         lines.append(f"n: {n}")
         if s.color and s.color != s.group_by and s.color in row:
-            lines.append(f"{s.color}: {_fmt(row.get(s.color))}")
+            lines.append(self._value_line(row, s.color))
         lines += self._mark_lines(row, s.group_by)
         return "\n".join(lines)
 
@@ -3850,7 +3875,7 @@ class PlotTab(QWidget):
                  f"{yl}: {_fmt(row.get(plotdata.PER_Y))}",
                  f"rows: {row.get(plotdata.PER_N)}"]
         if s.color and s.color != s.per and s.color in row:
-            lines.append(f"{s.color}: {_fmt(row.get(s.color))}")
+            lines.append(self._value_line(row, s.color))
         lines += self._mark_lines(row, s.per)
         return "\n".join(lines)
 
@@ -3862,8 +3887,16 @@ class PlotTab(QWidget):
 
     def _mark_lines(self, row: dict, group) -> list[str]:
         """A grouped point's shape and label columns, for its tooltip."""
-        return [f"{c}: {_fmt(row.get(c))}" for c in self._mark_cols()
+        return [self._value_line(row, c) for c in self._mark_cols()
                 if c != group and c in row]
+
+    @staticmethod
+    def _value_line(row: dict, c: str) -> str:
+        """A group's value of ``c`` for its tooltip, saying when its rows
+        have more than one (the most common is shown)."""
+        n = row.get(f"{c}{plotdata.MIXED}")
+        more = f" (most common of {n} values)" if isinstance(n, int) and n > 1 else ""
+        return f"{c}: {_fmt(row.get(c))}{more}"
 
     def _show_tooltip(self, i: int, tipx: float, tipy: float) -> None:
         text = self._hover_text(i)
@@ -3906,6 +3939,9 @@ class PlotTab(QWidget):
     # -- teardown ------------------------------------------------------
     def release(self) -> None:
         """Free render arrays and close the canvas (called on tab close)."""
+        if self._job is not None:  # (a summary still reading: stop it)
+            self._job.cancel()
+            self._job = None
         self._df = None
         self.raw = None
         self._scatter = None

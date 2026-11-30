@@ -23,9 +23,9 @@ def drain():
     t0 = time.time()
     while time.time() - t0 < 300:
         app.processEvents()
-        if not c._queue and c._current is None and not c._busy:
+        if not c._queue and c._current is None and not c._busy and not c._summary_jobs:
             for _ in range(20): app.processEvents(); time.sleep(0.002)
-            if not c._queue and c._current is None and not c._busy: return
+            if not c._queue and c._current is None and not c._busy and not c._summary_jobs: return
         time.sleep(0.01)
 loop = QEventLoop(); s.queryReady.connect(lambda *_: loop.quit())
 QTimer.singleShot(240000, loop.quit); c.open_recent(BUILD); loop.exec(); drain()

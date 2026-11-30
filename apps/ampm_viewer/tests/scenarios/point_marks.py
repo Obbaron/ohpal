@@ -34,9 +34,9 @@ def drain():
     t0 = time.time()
     while time.time() - t0 < 300:
         app.processEvents()
-        if not c._queue and c._current is None and not c._busy:
+        if not c._queue and c._current is None and not c._busy and not c._summary_jobs:
             for _ in range(20): app.processEvents(); time.sleep(0.002)
-            if not c._queue and c._current is None and not c._busy: return
+            if not c._queue and c._current is None and not c._busy and not c._summary_jobs: return
         time.sleep(0.01)
     raise SystemExit("queue never drained")
 
@@ -207,7 +207,9 @@ w.stack.setCurrentWidget(t5); pump()
 assert toolbars.press(w.toolbar, "Error bars on X") and t5.spec.x_error
 pump()
 g = t5._hover_rows
-shaped = c.shape(t5.raw).filter(pl.col(pid).is_not_null())
+# (every row of the build: the plot reads them all)
+shaped = c.shape(s.store.query(layers=list(s.store.layers), sample_to=None)).filter(
+    pl.col(pid).is_not_null())
 per_part = shaped.group_by(["Orientation", pid]).agg(pl.col(MP).mean())
 for grp, xe in zip(g[plotdata.MS_GROUP].to_list(), g[plotdata.MS_X_ERR].to_list()):
     xs = per_part.filter(pl.col("Orientation") == grp)[MP].to_numpy()

@@ -26,7 +26,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from . import derive, plot_library, plotneeds, shortcuts, toolbars
+from . import derive, plot_library, plotdata, plotneeds, shortcuts, toolbars
 from .dock import SidePanel
 from .plot_tab import PlotTab
 from .workers import release_after
@@ -229,6 +229,11 @@ class DetachedPlotWindow(QMainWindow):
     def _feed(self, raw) -> None:
         self._tab.raw = raw
         self._tab.set_renames(self._renames)  # resolve hover extras
+        if isinstance(raw, plotdata.Grouped):  # worked out from every row
+            self._tab.set_dataframe(raw)
+            if self._panel.isVisible():
+                self._panel.sync_plot(self._tab.panel_state())
+            return
         if self._frozen:  # its own rows (a Layer Viewer: the layer it's on)
             shaped = plot_library.view_frame(
                 raw, self._tab.spec, self._tab.span,

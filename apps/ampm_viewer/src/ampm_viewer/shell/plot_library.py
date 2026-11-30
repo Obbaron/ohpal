@@ -31,7 +31,10 @@ from pathlib import Path
 from .settings import app_settings, data_dir
 
 FORMAT = "ampm-plot"
-VERSION = 1
+# 1: the rows the plot draws. 2: a per-group plot's table worked out from
+# every row (``plotdata.Grouped``), which a version-1 app can't draw. Plots
+# of rows are still written as 1, so older apps open them.
+VERSION = 2
 SUFFIX = ".ampmplot"
 FILE_FILTER = f"AMPM plots (*{SUFFIX})"
 BIG_BYTES = 100 * 1024 * 1024   # warn before saving a frozen plot this large
@@ -206,11 +209,16 @@ def frozen_info(tab, *, build: str, renames: dict, layers: list,
                 rows: int) -> dict:
     """The ``plot.json`` of a frozen plot of ``tab``."""
     from .. import __version__
+    from .plotdata import Grouped
 
     rec = record(tab)
+    grouped = tab._df if isinstance(getattr(tab, "_df", None), Grouped) else None
+    extra = ({"grouped": grouped.kind, "notes": list(grouped.notes),
+              "source_layers": list(grouped.layers)} if grouped is not None else {})
     return _jsonable({
-        "format": FORMAT, "version": VERSION, "app_version": __version__,
-        **rec,
+        "format": FORMAT, "version": 2 if grouped is not None else 1,
+        "app_version": __version__,
+        **rec, **extra,
         "build": build,
         "saved": datetime.now().isoformat(timespec="seconds"),
         "renames": dict(renames or {}),
@@ -222,7 +230,12 @@ def frozen_info(tab, *, build: str, renames: dict, layers: list,
 
 def save_frozen(path, info: dict, df) -> int:
     """Write a frozen plot (its info and its rows); returns the file's
-    size. ``df`` holds only the rows and columns the plot draws."""
+    size. ``df`` holds only the rows and columns the plot draws, or is a
+    per-group plot's ``plotdata.Grouped`` (its table is written)."""
+    from .plotdata import Grouped
+
+    if isinstance(df, Grouped):
+        df = df.table
     buf = io.BytesIO()
     df.write_parquet(buf, compression="zstd")
     path = Path(path)
@@ -243,7 +256,7 @@ def _read_info(z: zipfile.ZipFile, path) -> dict:
         raise LibraryError(f"{Path(path).name} is damaged ({exc})") from exc
     if not isinstance(info, dict) or info.get("format") != FORMAT:
         raise LibraryError(f"{Path(path).name} isn't an AMPM plot")
-    if info.get("version") != VERSION:
+    if not isinstance(info.get("version"), int) or not 1 <= info["version"] <= VERSION:
         raise LibraryError(
             f"{Path(path).name} was saved by a newer version of the app "
             f"(plot format {info.get('version')})")
@@ -276,6 +289,12 @@ def load_frozen(path):
     except Exception as exc:  # noqa: BLE001 - any parquet failure
         raise LibraryError(f"{Path(path).name}: its data is damaged ({exc})") from exc
     spec_from(info.get("spec"))  # check it can be drawn
+    if info.get("grouped"):  # a per-group plot's table, not rows
+        from .plotdata import Grouped
+
+        df = Grouped(str(info["grouped"]), df, rows=int(info.get("rows") or 0),
+                     layers=tuple(info.get("source_layers") or ()),
+                     notes=tuple(info.get("notes") or ()))
     return info, df
 
 

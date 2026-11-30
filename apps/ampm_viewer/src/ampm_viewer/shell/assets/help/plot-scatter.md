@@ -2,7 +2,7 @@
 title: Scatter plots
 section: Plots
 order: 20
-keywords: scatter, 2d, 3d, points, colour, markers, rotate, hover, tooltip, sample, bounding box, legend, categories, equal axes, aspect, top, front, side, iso, view, one point per, per part, per specimen, mean, cov, statistic, trend line, regression, fit, linear, r squared, r2, p-value, correlation, shape by, marker shape, symbols, orientation, rotation, label points, point labels, names, specimen
+keywords: scatter, 2d, 3d, points, colour, markers, rotate, hover, tooltip, sample, bounding box, legend, categories, equal axes, aspect, top, front, side, iso, view, one point per, per part, per specimen, mean, cov, statistic, every row, progress, cancel, mixed, most common, trend line, regression, fit, linear, r squared, r2, p-value, correlation, shape by, marker shape, symbols, orientation, rotation, label points, point labels, names, specimen
 context: plot.2D Scatter, plot.3D Scatter
 ---
 # Scatter plots
@@ -41,14 +41,24 @@ per `part_id`, X = the melt pool column at **Mean**, Y = the measurement. A
 column with one value per part is that value whatever the statistic, and its
 axis is named plainly; otherwise the axis says what it shows (*Mean of
 Meltpool*, *CoV of Meltpool (%)*). Rows in no part, and DBSCAN's noise, are
-left out. The colour column is the group's mean (a number) or its value
-(text). Hover a point for its group, its X and Y and how many rows they are
-over.
+left out. The colour column is the group's mean (a number) or its most
+common value (text). Hover a point for its group, its X and Y and how many
+rows they are over.
 
 Choosing a group switches the layers to **All layers**: a part is usually
-wanted whole. Like every plot, the statistics are worked out from up to
-1,000,000 rows spread evenly through the build; for numbers from every row,
-use a summary [export](help:export-excel).
+wanted whole. The statistics are worked out from **every row** of those
+layers, read one layer at a time in the background (other plots, which draw
+points, use a sample of up to 1,000,000 rows). The plot shows how far it has
+got, with **Cancel**; a cancelled plot draws nothing (rather than numbers
+from part of the data) and offers **Read again**. A large build takes a
+while: on 20 million rows, a few minutes. Changing a column the plot doesn't
+use leaves it as it is; changing one it uses (a calculation, a rename) reads
+the rows again.
+
+When a group's rows don't all have the same text value (a label that is
+"hot" on some rows of a part and "cold" on others), the point shows the most
+common one. Its tooltip says so ("most common of 2 values"), and so does the
+status bar.
 
 ## Trend line
 
@@ -86,8 +96,8 @@ per group) and a [Mean ± SD](help:plot-mean-sd) plot:
   a column.
 - **Label points** writes a column's value beside each point (a specimen's
   name, say). Labels are drawn for up to 300 points; a plot of more has none.
-  On a grouped plot the value is the group's (its first, when the group's
-  rows differ).
+  On a grouped plot the value is the group's (its most common, when the
+  group's rows differ).
 
 The labels are a [plot element](help:plot-elements): double-click one to set
 their font, size, colour and side (right, left, above, below, or above right,

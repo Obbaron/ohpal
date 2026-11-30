@@ -37,6 +37,7 @@ from . import (
     icons,
     macros,
     plot_library,
+    plotdata,
     plotneeds,
     shortcuts,
     theme,
@@ -611,8 +612,105 @@ class MainWindow(QMainWindow):
             return None
         return self.controller.plot_sources(tab.spec, tab.row_filter)
 
+    @staticmethod
+    def _per_group(tab) -> bool:
+        """A session-linked plot of one point per group: made from every row
+        of its layers by a summary job, not from a sampled query."""
+        return tab.context is None and (tab.spec.is_per or tab.spec.is_meansd)
+
+    def _group_signature(self, tab) -> str:
+        """What a per-group plot's numbers depend on: its columns, the
+        calculations and renames they go through, its filter, the load recipe.
+        A column change that leaves this alone needs no new pass."""
+        import json
+
+        s = self.session
+        renames = s.renames
+        base = {*tab.spec.columns, renames.get("part_id", "part_id"),
+                renames.get("layer", "layer")}
+        need = plotneeds.depends_on(base, derivations=s.derivations,
+                                    filters=tab.row_filter)
+        state = self.controller._shape_state()
+        return json.dumps({
+            "spec": sorted(c for c in tab.spec.columns if c),
+            "x_stat": getattr(tab.spec, "x_stat", None),
+            "y_stat": getattr(tab.spec, "y_stat", None),
+            "calcs": [d for d in s.derivations if d.get("name") in need],
+            "renames": {o: n for o, n in renames.items() if n in need or o in need},
+            "removed": sorted(c for c in s.removed if c in need),
+            "filter": list(tab.row_filter or []), "span": list(tab.span),
+            "mask": id(state["mask"]) if state["mask"] is not None else None,
+            "excluded": state["excluded"], "correction": state["correction"],
+            "store": id(s.store),
+        }, sort_keys=True, default=str)
+
+    def _summarise_plot(self, tab) -> None:
+        """Work out a per-group plot from every row of its layers, in the
+        background (``controller.start_summary``), then draw it."""
+        if tab._job is not None:
+            tab._job.cancel()
+            tab._job = None
+        pid = self.session.renames.get("part_id", "part_id")
+        sample = pid if pid in self.controller.known_columns() else None
+        req = plotdata.group_request(tab.spec, sample=sample)
+        mode, lo, hi = tab.span
+        span = (self.controller._resolve_span(mode, lo, hi)
+                if mode != "all" and self.session.store is not None else None)
+        sig = self._group_signature(tab)
+        reading = f"Reading every row of {tab.span_label}"
+        box = {}
+
+        def cancel() -> None:
+            if box.get("job") is not None:
+                box["job"].cancel()
+                tab.set_loading("Stopping…")
+
+        def progress(done: int, total: int) -> None:
+            if box.get("job") is tab._job and tab in self._plot_tabs:
+                tab.set_loading(f"{reading}… {100 * done // max(1, total)}%",
+                                action=("Cancel", cancel))
+
+        def done(result) -> None:
+            if tab not in self._plot_tabs or box.get("job") is not tab._job:
+                return  # closed, or a newer pass took over
+            tab._job = None
+            if result is None:
+                tab.set_loading(
+                    "Stopped before every row was read: nothing is drawn from "
+                    "part of the data.",
+                    action=("Read again", lambda t=tab: self._summarise_plot(t)))
+                return
+            try:
+                grouped = plotdata.grouped_from(result, tab.spec, sample=sample)
+            except Exception as exc:  # noqa: BLE001 - shown on the plot
+                tab.set_loading(f"Couldn't draw this plot: {exc}")
+                return
+            tab._group_sig = sig
+            self._feed_plot(tab, grouped)
+            if grouped.notes:
+                self.set_status(f"{tab.title}: " + "; ".join(grouped.notes) + ".")
+
+        def failed(message: str) -> None:
+            if tab in self._plot_tabs and box.get("job") is tab._job:
+                tab._job = None
+                tab.set_loading(f"Couldn't read this plot's rows: {message}",
+                                action=("Try again", lambda t=tab: self._summarise_plot(t)))
+
+        job = self.controller.start_summary(
+            req["keys"], req["numeric"], req["text"], layers=span,
+            filters=list(tab.row_filter or []), collect=req["collect"],
+            on_done=done, on_error=failed, on_progress=progress)
+        if isinstance(job, str):
+            tab.set_loading(job)
+            return
+        box["job"] = tab._job = job
+        tab.set_loading(f"{reading}…", action=("Cancel", cancel))
+
     def _query_plot(self, tab) -> None:
         """(Re)query a session-linked plot's span and feed it."""
+        if self._per_group(tab):
+            self._summarise_plot(tab)
+            return
         tab.set_loading(f"Querying {tab.span_label}…")
         self.controller.query_for(
             *tab.span, lambda raw, t=tab: self._feed_plot(t, raw),
@@ -746,7 +844,9 @@ class MainWindow(QMainWindow):
         build = (info0 or {}).get("build") or ctx.get("build_name") or "build"
         renames = dict(ctx.get("renames") or {})
         layers = [tab.span[1]] if tab.span[0] == "single" else []
-        if info0 is not None:                  # already frozen: as it was
+        if isinstance(tab._df, plotdata.Grouped):  # its table: every row's numbers
+            frame = tab._df
+        elif info0 is not None:                  # already frozen: as it was
             frame, layers = tab.raw, list(info0.get("layers") or [])
         elif tab.spec.is_layer_viewer:         # every layer it can show
             layers = list(tab._layers)
@@ -784,8 +884,9 @@ class MainWindow(QMainWindow):
             frame = pl.concat(parts, how="diagonal_relaxed") if parts else tab._df
         else:
             frame = tab._df
-        frame = frame.select(plot_library.plot_columns(
-            tab.spec, frame.columns, renames))
+        if not isinstance(frame, plotdata.Grouped):
+            frame = frame.select(plot_library.plot_columns(
+                tab.spec, frame.columns, renames))
         size = frame.estimated_size()
         if (size > plot_library.BIG_BYTES and not tab.spec.is_layer_viewer
                 and not ask(self, "Save to plot library",
@@ -802,8 +903,9 @@ class MainWindow(QMainWindow):
             return
         if not path.lower().endswith(plot_library.SUFFIX):
             path += plot_library.SUFFIX
+        rows = frame.rows if isinstance(frame, plotdata.Grouped) else frame.height
         info = plot_library.frozen_info(tab, build=build, renames=renames,
-                                        layers=layers, rows=frame.height)
+                                        layers=layers, rows=rows)
         if info0 is not None:                  # a re-save keeps where it's from
             info["saved"] = info0.get("saved") or info["saved"]
             info["row_filter"] = info0.get("row_filter") or []
@@ -1072,6 +1174,14 @@ class MainWindow(QMainWindow):
     def _feed_plot(self, tab, raw_df) -> None:
         if tab not in self._plot_tabs:
             return  # closed before the query returned
+        if isinstance(raw_df, plotdata.Grouped):  # worked out from every row
+            ctx = getattr(tab, "context", None)
+            tab.raw = raw_df
+            tab.set_renames(ctx.get("renames", {}) if ctx else self.session.renames)
+            tab.set_dataframe(raw_df)
+            if tab is self._active_plot:
+                self.panel.sync_plot(tab.panel_state())
+            return
         # Hover extras (part_id/layer) resolve through the rename map: a
         # self-contained tab uses its frozen one, a live tab the session's.
         ctx = getattr(tab, "context", None)
@@ -1111,6 +1221,10 @@ class MainWindow(QMainWindow):
         context and skipped, so a derivation edit never disturbs them."""
         for tab in list(self._plot_tabs):
             if tab.context is not None:
+                continue
+            if self._per_group(tab):  # a new pass only if what it reads changed
+                if self._group_signature(tab) != tab._group_sig:
+                    self._summarise_plot(tab)
                 continue
             if getattr(tab, "raw", None) is None:
                 continue

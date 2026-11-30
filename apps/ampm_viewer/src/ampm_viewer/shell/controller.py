@@ -1782,15 +1782,17 @@ class AppController(QObject):
         return self._cluster_thread is not None
 
     def start_summary(self, keys, numeric=(), text=(), *, layers=None, on_done,
-                      on_error=None, on_progress=None):
+                      on_error=None, on_progress=None, filters=None, collect=()):
         """Summarise the rows the grid's shaping and filters keep, per group of
         ``keys`` (display names), one layer at a time on its own thread
         (``workers.SummaryWorker``): ``numeric`` / ``text`` columns as
         ``partsummary`` does, calculated columns aggregating across layers
         over the whole span (``spanshape``). ``layers``: None (every layer)
         or (lo, hi); only built layers are read, the rest listed in the
-        result's ``unbuilt``. The shaping is a snapshot: later changes don't
-        reach a running job.
+        result's ``unbuilt``. ``filters``: these instead of the grid's (a
+        plot's own). ``collect``: columns gathered whole (the result's
+        ``values``). The shaping is a snapshot: later changes don't reach a
+        running job.
 
         Calls ``on_done(result)`` (a ``spanshape.Result``; None when
         cancelled), ``on_error(message)``, ``on_progress(done, total)``.
@@ -1809,10 +1811,10 @@ class AppController(QObject):
         read = [L for L in span if L in built]
         unbuilt = [L for L in span if L not in built]
         state = self._shape_state(copy_state=True)
-        filters = list(self._filter)
+        filters = list(self._filter if filters is None else filters)
         renames = state["renames"]
         layer = renames.get("layer", "layer")
-        need = plotneeds.depends_on({*keys, *numeric, *text, layer},
+        need = plotneeds.depends_on({*keys, *numeric, *text, *collect, layer},
                                     derivations=state["derivations"], filters=filters)
         if renames.get("part_id", "part_id") in need:
             need.add("part_id")
@@ -1827,7 +1829,8 @@ class AppController(QObject):
                             renames, state["removed"], filters)
         thread = QThread(self)
         worker = SummaryWorker(store, read, columns=columns, shaper=shaper, keys=keys,
-                               numeric=numeric, text=text, layer=layer, unbuilt=unbuilt)
+                               numeric=numeric, text=text, layer=layer, unbuilt=unbuilt,
+                               collect=collect)
         worker.moveToThread(thread)
         job = SummaryJob(thread, worker)
         thread.started.connect(worker.run)

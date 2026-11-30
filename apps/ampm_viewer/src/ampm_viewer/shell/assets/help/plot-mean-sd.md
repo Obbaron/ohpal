@@ -55,6 +55,11 @@ Points in no part, and DBSCAN's noise, are left out. Hover over a point to
 see its group, X, mean ± error, SD and n. Change the error bars from the
 toolbar's **Error bars** menu.
 
+The numbers come from **every row** of the build, read one layer at a time
+in the background, with progress and **Cancel** on the plot (as for
+[one point per part](help:plot-scatter)). A text colour, shape or label is
+the group's most common value.
+
 ## Error bars on X
 
 When X differs between the parts of a group (the mean melt pool of each
