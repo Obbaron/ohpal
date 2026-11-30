@@ -10,8 +10,8 @@ context: data
 The Data tab is where you prepare the data that plots and exports use. It
 has two views: **Parts**, one row per part from every row of the build (see
 [The Parts view](help:parts-view)), and **Layers**, the measured points one
-layer at a time, described here. Choose one in the **View** box, first on
-the toolbar, or switch with **Ctrl+R**.
+layer at a time, described here. Choose one in the **View** box, near the
+left of the toolbar, or switch with **Ctrl+R**.
 
 ## Moving between layers
 

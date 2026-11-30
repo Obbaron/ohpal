@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its most common value and share, tinted. Rows with no part are a row of
   their own, last. Sort by any column; the first and last **Layer** limit
   the layers.
-  The **View** box, first on the toolbar, switches between Parts and Layers
+  The **View** box on the toolbar switches between Parts and Layers
   (the rows of one layer, as before; **Ctrl+R**), with that view's layer
   boxes under it. The statistics are for reading: formulas, filters and plots
   use the rows. Remembered per build.

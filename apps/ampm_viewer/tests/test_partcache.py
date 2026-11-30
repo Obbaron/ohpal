@@ -231,3 +231,18 @@ def test_part_ids_keep_their_type(tmp_path, ids):
     got = run(b, ["Meltpool"], ["Scan"], cache=cs, derivations=[], filters=[])
     assert got.summary.num.schema["part_id"] == plain.summary.num.schema["part_id"]
     same(got.summary, plain.summary)
+
+
+def test_a_column_as_a_number_and_as_text(tmp_path):
+    """A colour column is read both ways (its mean, its most common value):
+    one kept and the other not, in either order, still adds up."""
+    b = Build(frame())
+    cs = spec(tmp_path, b, derivations=[], filters=[])
+    want = run(b, ["Meltpool"], ["Meltpool"], derivations=[], filters=[])
+    run(b, ["Meltpool"], [], cache=cs, derivations=[], filters=[])        # the number kept
+    got = run(b, ["Meltpool"], ["Meltpool"], cache=cs, derivations=[], filters=[])
+    same(got.summary, want.summary)
+    cs2 = spec(tmp_path / "other", b, derivations=[], filters=[])
+    run(b, [], ["Scan", "Meltpool"], cache=cs2, derivations=[], filters=[])  # the text kept
+    got = run(b, ["Meltpool"], ["Meltpool"], cache=cs2, derivations=[], filters=[])
+    same(got.summary, want.summary)

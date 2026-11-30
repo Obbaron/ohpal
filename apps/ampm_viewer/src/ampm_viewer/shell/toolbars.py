@@ -422,13 +422,15 @@ def populate_data(
     columns = columns or []
     parts = view == "parts" and parts_ok
 
-    _group(toolbar, "View")
-    # Panel toggle — show/hide the side panel.
+    # The side panel, in a group of its own at the far left.
+    _group(toolbar, "Panel")
     panel = _action(toolbar, "Show/hide panel", "sidebar", color,
                     checkable=True, shortcut="panel")
     panel.setChecked(sidebar_open)
     if on_toggle_sidebar is not None:
         panel.toggled.connect(on_toggle_sidebar)
+
+    _group(toolbar, "View")
     # View: Parts (one row per part, from every row of the build) or Layers
     # (the rows of one layer); under it, that view's layers.
     lower = (_range_controls(span, parts_range, on_parts_range) if parts

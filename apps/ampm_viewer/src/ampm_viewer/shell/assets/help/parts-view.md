@@ -10,7 +10,7 @@ context: data.parts
 The Data tab has two views of the same data. **Parts** shows one row per
 part, worked out from every row of the build. **Layers** shows the measured
 points of one layer, as the grid always has. Choose one in the **View**
-box, first on the toolbar, or switch with **Ctrl+R**. Under it, **Layer**
+box, near the left of the toolbar, or switch with **Ctrl+R**. Under it, **Layer**
 has the view's layers: one layer in the Layers view, the first and last
 here.
 

@@ -426,7 +426,8 @@ def summarise(read: Callable[[object], pl.DataFrame], layers: Sequence, shaper: 
     else:
         summary = _assemble(keys, numeric, text, cached,
                             {"num": fresh.num, "txt": fresh.txt, "layers": need,
-                             "columns": set(num_todo) | set(txt_todo)}, layers, layer)
+                             "units": {(c, "num") for c in num_todo} | {(c, "txt") for c in txt_todo}},
+                            layers, layer)
     if schema is None:
         schema = dict(_shaped_schema(shaper, first))
     return Result(summary, plan, layers, list(unbuilt), schema=schema or {}, values=values)
@@ -443,18 +444,20 @@ def _shaped_schema(shaper: SpanShaper, first: pl.DataFrame) -> dict:
 def _assemble(keys, numeric, text, cached: dict, fresh: dict, layers, layer: str) -> ps.Summary:
     """One ``partsummary.Summary`` of ``layers`` from each column's kept
     numbers and those just worked out (``fresh``: "num", "txt", the
-    "columns" they hold and the "layers" read)."""
+    "units" they hold, as (column, "num" / "txt"), and the "layers" read).
+    A column can be both a number and text (a colour's mean and its most
+    common value): each is its own unit, kept or read on its own."""
     keys = list(keys)
     by = [ps.LAYER, *keys]
     want = list(layers)
-    new_cols = fresh.get("columns") or set()
+    new_units = fresh.get("units") or set()
     read_now = list(fresh.get("layers") or [])
 
     def kept(unit):
         """A unit's kept numbers for the wanted layers (those of a column
         worked out again just now: not the kept ones)."""
         _sig, num, txt, have = cached.get(unit, (None, None, None, set()))
-        again = read_now if unit[0] in new_cols else ()
+        again = read_now if unit in new_units else ()
         keep = [lay for lay in want if lay in have and lay not in again]
         num = num.filter(pl.col(ps.LAYER).is_in(keep)) if num is not None else None
         txt = txt.filter(pl.col(ps.LAYER).is_in(keep)) if txt is not None else None
@@ -465,7 +468,7 @@ def _assemble(keys, numeric, text, cached: dict, fresh: dict, layers, layer: str
     for c in numeric:
         cols = [*by, ps.ROWS, *[ps.col(c, p) for p in ps._NUM_PARTS]]
         pieces = []
-        if c in new_cols and fresh.get("num") is not None:
+        if (c, "num") in new_units and fresh.get("num") is not None:
             pieces.append(fresh["num"].select(cols))
         num, _t = kept((c, "num"))
         if num is not None:
@@ -474,7 +477,7 @@ def _assemble(keys, numeric, text, cached: dict, fresh: dict, layers, layer: str
             nums.append(pieces)
     for c in text:
         pieces_t, pieces_r = [], []
-        if c in new_cols and fresh.get("txt") is not None:
+        if (c, "txt") in new_units and fresh.get("txt") is not None:
             pieces_t.append(fresh["txt"].filter(pl.col(ps.COLUMN) == c))
             pieces_r.append(fresh["num"].select(*by, ps.ROWS))
         num, txt = kept((c, "txt"))

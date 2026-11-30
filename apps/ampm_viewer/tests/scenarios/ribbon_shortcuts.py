@@ -43,7 +43,7 @@ assert w._data_tab.view() == "rows"
 tb = w.toolbar
 assert isinstance(tb, toolbars.Ribbon)
 groups = [n for n, _ in tb.group_rects()]
-want = ["View", "Columns", "Filters", "Clusters", "Plots", "Export", "Macros"]
+want = ["Panel", "View", "Columns", "Filters", "Clusters", "Plots", "Export", "Macros"]
 assert [g for g in groups if g != "Parts"] == want, groups
 assert tb.iconSize().width() == toolbars.ICON_PX == 24
 assert tb.toolButtonStyle() == Qt.ToolButtonStyle.ToolButtonIconOnly, "names under groups, not buttons"
