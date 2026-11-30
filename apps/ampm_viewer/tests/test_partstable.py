@@ -61,24 +61,35 @@ def test_one_file_or_the_other(files):
         pt.plain_table(build_id="B", method="direct")
 
 
-def test_imports_keyed_on_the_part_or_another_import(files):
+def _ids(files) -> list[str]:
+    """The build's first three parts, as the table names them (any build)."""
     dhxml, quant = files
+    return pt.plain_table(build_id="B", method="direct", dhxml=dhxml,
+                          quant=quant).frame["part_id"].to_list()[:3]
+
+
+def test_imports_keyed_on_the_part_or_another_import(files):
+    from ampm_viewer.shell.derive import norm_key
+
+    dhxml, quant = files
+    p1, p2, p3 = _ids(files)
+    k1, k2 = norm_key(p1), norm_key(p2)   # (as an import keeps its keys)
     joins = [
         {"kind": "join", "name": "alias", "key": "part_id",
-         "map": {"1": "DoE1", "2": "DoE2"}, "dtype": "str"},
+         "map": {k1: "DoE1", k2: "DoE2"}, "dtype": "str"},
         {"kind": "join", "name": "Distortion", "key": "alias",
          "map": {"DoE1": 0.35, "DoE2": 0.4}, "dtype": "f64"},
         {"kind": "join", "name": "Hatch Speed", "key": "part_id",
-         "map": {"1": 999.0}, "dtype": "f64"},
+         "map": {k1: 999.0}, "dtype": "f64"},
         {"kind": "join", "name": "by Z", "key": "Z", "map": {"1": 1.0}},  # not per part
-        {"kind": "join", "name": "gone", "key": "part_id", "map": {"1": 1.0}},
+        {"kind": "join", "name": "gone", "key": "part_id", "map": {k1: 1.0}},
     ]
     t = pt.plain_table(build_id="B", method="direct", dhxml=dhxml, quant=quant,
                        derivations=joins, removed=["gone"])
     row = {r["part_id"]: r for r in t.frame.iter_rows(named=True)}
-    assert row["Part(1)"]["alias"] == "DoE1" and row["Part(1)"]["Distortion"] == 0.35
-    assert row["Part(2)"]["Distortion"] == 0.4 and row["Part(3)"]["Distortion"] is None
-    assert row["Part(1)"]["Hatch Speed"] == 999.0, "an import fills the column it is named like"
+    assert row[p1]["alias"] == "DoE1" and row[p1]["Distortion"] == 0.35
+    assert row[p2]["Distortion"] == 0.4 and row[p3]["Distortion"] is None
+    assert row[p1]["Hatch Speed"] == 999.0, "an import fills the column it is named like"
     assert "by Z" not in t.frame.columns and "gone" not in t.frame.columns
     assert "Hatch Speed" in t.inputs and "Hatch Speed" not in t.generated
     # A renamed part column.
@@ -89,13 +100,14 @@ def test_imports_keyed_on_the_part_or_another_import(files):
 
 def test_summary_from_every_row(files):
     dhxml, quant = files
+    p1, p2, p3 = _ids(files)
     rng = np.random.default_rng(3)
     rows = []
     for lay in range(1, 5):
-        parts = rng.choice(["Part(1)", "Part(2)", "Part(10)", None], 300).tolist()
+        parts = rng.choice([p1, p2, p3, None], 300).tolist()
         rows.append(pl.DataFrame({"layer": [lay] * 300, "part_id": parts,
                                   "Meltpool": rng.normal(300, 20, 300),
-                                  "per part": [{"Part(1)": 1.0, "Part(2)": 2.0}.get(p, 3.0)
+                                  "per part": [{p1: 1.0, p2: 2.0}.get(p, 3.0)
                                                for p in parts]}))
     df = pl.concat(rows)
     combined = ps.combine(ps.summarise(df, ("part_id",), ["Meltpool", "per part"], []))
@@ -119,10 +131,13 @@ def test_summary_from_every_row(files):
 
 
 def test_written_and_marked(files, tmp_path):
+    from ampm_viewer.shell.derive import norm_key
+
     dhxml, quant = files
+    p1 = _ids(files)[0]
     t = pt.plain_table(build_id="B", method="direct", dhxml=dhxml, quant=quant,
                        derivations=[{"kind": "join", "name": "Distortion", "key": "part_id",
-                                     "map": {"1": 0.3}}])
+                                     "map": {norm_key(p1): 0.3}}])
     out = pt.write(t.select([c for c in t.frame.columns if c != "y_max"]),
                    tmp_path / "[3] p.xlsx")
     ws = load_workbook(out).active
