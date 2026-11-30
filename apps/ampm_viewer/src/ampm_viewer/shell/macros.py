@@ -200,7 +200,7 @@ def _translate(op: str, params: dict, mapping: dict) -> dict:
         if isinstance(out.get(key), str):
             out[key] = mapping.get(out[key], out[key])
     for key in spec.get("lists", ()):
-        if key in out:
+        if out.get(key):   # (None: every column)
             out[key] = [mapping.get(n, n) for n in out[key]]
     for key in spec.get("refs", ()):
         if isinstance(out.get(key), str):
@@ -330,9 +330,13 @@ def describe(op: str, p: dict) -> str:
         if p.get("mode") == "summary":
             vals = ", ".join(f"{a} of '{c}'" for c, a in (p.get("values") or [])[:3])
             what = f"summary by '{p.get('key')}': {vals}"
+        elif p.get("mode") == "parts":
+            if not p.get("summary"):
+                return "Export to Excel: the Parts table (asks where to save)"
+            what = "the Parts table with summary columns"
         else:
             what = f"{len(p.get('columns') or [])} column(s) of rows"
-        return (f"Export to Excel — {what} ({_span_text(p.get('scope'))}; "
+        return (f"Export to Excel: {what} ({_span_text(p.get('scope'))}; "
                 "asks where to save)")
     return op
 

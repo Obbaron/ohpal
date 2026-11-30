@@ -22,6 +22,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (the rows of one layer, as before; **Ctrl+R**), with that view's layer
   boxes under it. The statistics are for reading: formulas, filters and plots
   use the rows. Remembered per build.
+- **One Export to Excel.** The Data toolbar's **Export to Excel** writes
+  either the **Parts table** or the **Rows**.
+  - The Parts table is one row per part, named as the data names its parts,
+    with its design name and designed box from the `.dhxml`, the laser
+    parameters from the parts CSV, and every column brought in for the parts.
+    Fill it in and it comes back with Add column ▸ Excel with every part
+    matched. **Include summary columns** adds rows, first and last layer and
+    the Parts view's statistics, from every row.
+  - Rows are written a layer at a time over a layer, a range or all layers,
+    onto more sheets past Excel's limit (they used to be refused), with
+    Cancel.
+  - The columns are a ticked list with All / None, with a preview. The
+    dialog remembers its choices per build. When the file is written its
+    folder opens in File Explorer with the file selected.
 - **Per-part numbers kept with the build.** What a Parts view or a per-group
   plot reads is kept in the build's cache, column by column and layer by
   layer: reopening the build, changing the layers or adding a statistic
@@ -30,6 +44,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read again; a rebuild starts afresh.
 
 ### Changed
+
+- **New ▸ Excel template is New ▸ Parts table**: the same Parts table, from a
+  build folder without opening it. Its parts are named as the app names them
+  (the part assignment chosen for the build, else config.toml's), no longer
+  by the `.dhxml`'s names, so a filled-in copy imports without remapping.
+- Export to Excel's Summary (one row per key) and its "Current view" start
+  are gone: the Parts table replaces the summary. Macros recorded with a
+  Summary export still run it.
 
 - **One point per group from every row.** A 2D Scatter with **One point per**
   and a Mean ± SD plot work out their numbers from every row of their layers,

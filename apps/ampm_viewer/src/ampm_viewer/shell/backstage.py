@@ -1,7 +1,7 @@
 """File tab — the backstage, modelled on PowerPoint's File view.
 
 Full-window takeover (no per-tab toolbar). Left sidebar: **New** (a menu: a
-single build, a stacked build or an Excel template), **Open** and **Plot
+single build, a stacked build or a Parts table), **Open** and **Plot
 library**, then, while a build is loaded, **DataStore** and **Info**, and
 **Close** while a build or a plot is open (it closes them all: the window
 starts afresh, ``MainWindow.relaunch``) or on any other page (back to the
@@ -169,7 +169,7 @@ class Backstage(QWidget):
         self.new_menu = QMenu(self)
         self.act_new_single = self.new_menu.addAction("Single build")
         self.act_new_stack = self.new_menu.addAction("Stacked build")
-        self.act_new_excel = self.new_menu.addAction("Excel template")
+        self.act_new_excel = self.new_menu.addAction("Parts table")
         self.act_new_single.triggered.connect(self.newRequested)
         self.act_new_stack.triggered.connect(self.stackRequested)
         self.act_new_excel.triggered.connect(self.createExcelRequested)
@@ -231,8 +231,8 @@ class Backstage(QWidget):
             "Stacked build",
             "Read stepped builds as one: layers, Z and time carry on.")
         self.tile_excel = _tile(
-            "Excel template",
-            "Generate samples-template workbooks from a build directory.")
+            "Parts table",
+            "An Excel workbook with one row per part, straight from a build folder.")
         self.tile_new.clicked.connect(self.newRequested)
         self.tile_stack.clicked.connect(self.stackRequested)
         self.tile_excel.clicked.connect(self.createExcelRequested)

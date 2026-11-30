@@ -56,17 +56,21 @@ def file_stamp(path) -> str | None:
     return f"{st.st_size}-{st.st_mtime_ns}"
 
 
-def layer_stamp(store, layer) -> str | None:
-    """A DataStore layer file's stamp (a stacked build's: its step's file)."""
+def layer_path(store, layer) -> Path | None:
+    """A DataStore layer's Parquet file (a stacked build's: its step's)."""
     try:
         if hasattr(store, "step_of"):
             step = store.step_of(layer)
-            path = step.store._cache_path(step.local(layer))
-        else:
-            path = store._cache_path(layer)
-    except Exception:  # noqa: BLE001 - an unknown store: never cached
+            return Path(step.store._cache_path(step.local(layer)))
+        return Path(store._cache_path(layer))
+    except Exception:  # noqa: BLE001 - an unknown store
         return None
-    return file_stamp(path)
+
+
+def layer_stamp(store, layer) -> str | None:
+    """A DataStore layer file's stamp (a stacked build's: its step's file)."""
+    path = layer_path(store, layer)
+    return file_stamp(path) if path is not None else None
 
 
 _TABLE_HASHES: dict = {}   # id(table) -> (table, its hash): a part table hashed once

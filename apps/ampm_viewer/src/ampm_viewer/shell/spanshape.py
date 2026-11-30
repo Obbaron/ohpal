@@ -526,3 +526,46 @@ def _assemble(keys, numeric, text, cached: dict, fresh: dict, layers, layer: str
     txt = (pl.concat([unify(g) for g in txts], how="vertical_relaxed") if txts
            else empty.txt.cast({k: t for k, t in cast.items() if k in empty.txt.columns}))
     return ps.Summary(tuple(keys), tuple(numeric), tuple(text), rows, txt)
+
+
+def write_rows(read: Callable[[object], pl.DataFrame], layers: Sequence, shaper: SpanShaper,
+               columns: Sequence[str], writer, *,
+               progress: Callable[[int, int], None] | None = None,
+               cancelled: Callable[[], bool] | None = None) -> dict | None:
+    """The rows of ``layers`` as ``shaper`` shapes and filters them, ``columns``
+    of them, into ``writer`` (``partstable.RowsWriter``: ``add(frame)``) a
+    layer at a time, after a pass per level when a calculation or a filter
+    aggregates across layers. None when cancelled (nothing is saved then);
+    else {"rows", "plan"}."""
+    layers = list(layers)
+    if not layers:
+        return {"rows": 0, "plan": shaper.plan(pl.DataFrame())}
+    if cancelled is not None and cancelled():
+        return None
+    first = read(layers[0])
+    plan = shaper.plan(first)
+    total, done = len(layers) * (plan.levels + 1), 0
+
+    def step() -> None:
+        nonlocal done
+        done += 1
+        if progress is not None:
+            progress(done, total)
+
+    for level in range(1, plan.levels + 1):
+        for lay in layers:
+            if cancelled is not None and cancelled():
+                return None
+            shaper.probe(level, first if lay == layers[0] else read(lay))
+            step()
+        shaper.settle(level)
+    rows = 0
+    for lay in layers:
+        if cancelled is not None and cancelled():
+            return None
+        shaped = shaper.final(first if lay == layers[0] else read(lay))
+        have = [c for c in columns if c in shaped.columns]
+        writer.add(shaped.select(have))
+        rows += shaped.height
+        step()
+    return {"rows": rows, "plan": plan}

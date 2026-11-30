@@ -12,7 +12,7 @@ inside.
 
 ![The File tab's landing page](images/file-start.png)
 
-1. **New**: a single build, a stacked build or an Excel template.
+1. **New**: a single build, a stacked build or a Parts table.
 2. The builds you have opened: **Recent**, and your **Favourites**.
 3. **Search for a file** narrows the list.
 4. The **star** keeps a build under Favourites.
@@ -36,7 +36,7 @@ Both open a folder picker:
 ![The folder picker: a build folder, then Select Folder](images/open-folder-picker.png)
 
 **New** also makes a [Stacked build](help:stacked-builds) (a build printed in
-steps, read as one) and an [Excel template](help:create-excel).
+steps, read as one) and a [Parts table](help:create-excel) (from a build folder).
 
 ## Info and Close
 
@@ -58,8 +58,8 @@ just leads back to the landing page.
 | Input | Needed for |
 | --- | --- |
 | **Packet source**: the folder of exported layer packets | Everything. This is the data. |
-| **Parts CSV**: the QuantAM parts export | Part assignment, importing part columns (laser parameters among them), the Excel template. |
-| **DHXML**: the `BuildStarted` file | Part assignment by bounding box, the full Excel template. |
+| **Parts CSV**: the QuantAM parts export | Part assignment, importing part columns (laser parameters among them), the Parts table. |
+| **DHXML**: the `BuildStarted` file | Part assignment by bounding box, the Parts table's design names and boxes. |
 | **STL**: the full-plate export | Masking. |
 
 Only the packet source is required. Features that need a missing input are
@@ -84,4 +84,4 @@ to open it.
 - [Exporting a build's data](help:export-data)
 - [Setting up the DataStore](help:datastore-setup)
 - [Stacked builds](help:stacked-builds)
-- [Excel template](help:create-excel)
+- [Parts table from a build folder](help:create-excel)

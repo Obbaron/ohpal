@@ -237,17 +237,18 @@ for part, m in true_mean.items():
 print(f"export: summary from all {raw.height:,} rows ({len(raw.columns)} columns); "
       "per-part means exact")
 
-# a raw export bigger than a sheet: refused, nothing written
+# rows bigger than a sheet: on more sheets
 export.EXCEL_MAX_ROWS = 1000
 big = os.path.join(TMP, "big.xlsx")
-nxt["export"] = dict(mode="raw", columns=[MP], scope=("current", s.current_layer, s.current_layer),
-                     respect_filters=True, path=big, sheet="Export")
+nxt["export"] = dict(mode="rows", columns=[MP], scope=("current", s.current_layer, s.current_layer),
+                     respect_filters=True, path=big, sheet="Rows")
 w._export_excel(); drain()
-assert not os.path.exists(big)
-log = w.log_bus.history()
-assert "more than an Excel sheet holds (1,001 with the header)" in log, log[-400:]
+wb_big = load_workbook(big, read_only=True)
+n_big = sum(sum(1 for _ in ws.iter_rows()) - 1 for ws in wb_big.worksheets)
+assert len(wb_big.sheetnames) == -(-n_big // 1000) > 1 and wb_big.sheetnames[1] == "Rows (2)", \
+    wb_big.sheetnames
 assert export.columns_for(nxt["export"]) == [MP]
-print("export: a raw export too big for a sheet is refused, with what to do instead")
+print(f"export: rows bigger than a sheet go on {len(wb_big.sheetnames)} sheets")
 c.shutdown()
 print("ALL PER-GROUP / TREND / EXPORT CHECKS PASS")
 os._exit(0)

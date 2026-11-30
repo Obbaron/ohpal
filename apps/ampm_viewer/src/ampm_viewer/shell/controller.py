@@ -159,7 +159,7 @@ class AppController(QObject):
         self._side_thread = None
         self._side_worker = None
 
-    # -- Excel template (New ▸ Excel template) ---------------------------
+    # -- Parts table from a build folder (New ▸ Parts table) -------------
     _DBSCAN_KEYS = (("eps_xy", "EPS_XY", float), ("eps_z", "EPS_Z", float),
                     ("min_samples", "MIN_SAMPLES", int),
                     ("layers_per_chunk", "LAYERS_PER_CHUNK", int))
@@ -208,7 +208,7 @@ class AppController(QObject):
             self._window.set_status("Still working on the previous job…")
             return
         chosen = QFileDialog.getExistingDirectory(
-            self._window, "Excel template: choose a build", self._recents.start_dir())
+            self._window, "Parts table: choose a build", self._recents.start_dir())
         if not chosen:
             return
         self._recents.set_last_browse_dir(str(Path(chosen).parent))
@@ -222,7 +222,7 @@ class AppController(QObject):
         name = re.sub(r"[^\w.\-() ]+", "_", build_root.name).strip() or "build"
         # The file dialog asks before replacing a file that is there.
         picked, _ = QFileDialog.getSaveFileName(
-            self._window, "Save the Excel template", str(build_root / f"{name}.xlsx"),
+            self._window, "Save the Parts table", str(build_root / f"{name}_parts.xlsx"),
             "Excel workbook (*.xlsx)")
         if not picked:
             return
@@ -230,22 +230,24 @@ class AppController(QObject):
         if out.suffix.lower() != ".xlsx":
             out = out.with_name(out.name + ".xlsx")
 
-        self._window.set_status(f"Creating the Excel for {build_root.name}…")
+        self._window.set_status(f"Writing the Parts table of {build_root.name}…")
         self._start_side(
             TemplateWorker(build_root, out),
             self._on_template_done, self._on_template_error)
 
     def _on_template_done(self, result) -> None:
-        out, kind = result
-        note = ("" if kind == "full" else
-                "No BuildStarted .dhxml was found, so this is the reduced "
-                "template: part positions from the parts CSV, without bounds.")
-        self._window.set_status(f"Created {out.name} in {out.parent}.")
-        _tell(self._window, "Excel created", note, path=out)
+        out, _kind, notes = result
+        for note in notes:
+            self._window.log_bus.log_line(note)
+        self._window.set_status(f"Wrote the Parts table {out.name}"
+                                + (f". {notes[0]}" if notes else "."))
+        from .message_dialog import reveal
+
+        reveal(out)   # (the folder, the file selected)
 
     def _on_template_error(self, message: str) -> None:
-        self._window.set_status("The Excel was not created.")
-        _tell(self._window, "Couldn't create the Excel", message)
+        self._window.set_status("The Parts table was not written.")
+        _tell(self._window, "Couldn't write the Parts table", message)
 
     # -- load/prepare --------------------------------------------------
     def _load(self, build_root: Path, mode: str, stack=None) -> None:
@@ -1796,7 +1798,7 @@ class AppController(QObject):
 
     def start_summary(self, keys, numeric=(), text=(), *, layers=None, on_done,
                       on_error=None, on_progress=None, filters=None, collect=(),
-                      cache: bool = True):
+                      cache: bool = True, state: dict | None = None):
         """Summarise the rows the grid's shaping and filters keep, per group of
         ``keys`` (display names), one layer at a time on its own thread
         (``workers.SummaryWorker``): ``numeric`` / ``text`` columns as
@@ -1807,14 +1809,78 @@ class AppController(QObject):
         plot's own). ``collect``: columns gathered whole (the result's
         ``values``). The shaping is a snapshot: later changes don't reach a
         running job. ``cache``: numbers kept from an earlier pass are used, and
-        new ones kept (``partcache``; never with ``collect``).
+        new ones kept (``partcache``; never with ``collect``). ``state``: a
+        shaping snapshot (``_shape_state(copy_state=True)``) to use instead of
+        the live one (a macro's step, run as the data stood then).
 
         Calls ``on_done(result)`` (a ``spanshape.Result``; None when
         cancelled), ``on_error(message)``, ``on_progress(done, total)``.
         Returns a ``SummaryJob`` (``cancel()``), or an error message."""
+        from .workers import SummaryWorker
+
+        job = self._span_job({*keys, *numeric, *text, *collect}, layers, filters, state)
+        if isinstance(job, str):
+            return job
+        store, read, unbuilt, state, filters, span, layer, columns, shaper = job
+        spec = (self._summary_cache(store, state, filters, span)
+                if cache and not collect else None)
+        worker = SummaryWorker(store, read, columns=columns, shaper=shaper, keys=keys,
+                               numeric=numeric, text=text, layer=layer, unbuilt=unbuilt,
+                               collect=collect, cache=spec)
+        return self._run_job(store, worker, on_done, on_error, on_progress)
+
+    def start_rows_export(self, columns, *, path, layers=None, filters=None,
+                          state: dict | None = None, on_done, on_error=None,
+                          on_progress=None):
+        """Export to Excel ▸ Rows: ``columns`` (display names) of the rows the
+        shaping and ``filters`` keep, over ``layers`` (None: every layer, or
+        (lo, hi)), into the workbook ``path`` a layer at a time on its own
+        thread (``workers.RowsExportWorker``). As ``start_summary``: built
+        layers only, ``state`` a shaping snapshot, ``on_done`` gets None when
+        cancelled. Returns the job, or an error message."""
+        from .workers import RowsExportWorker
+
+        job = self._span_job(set(columns), layers, filters, state)
+        if isinstance(job, str):
+            return job
+        store, read, unbuilt, state, filters, _span, _layer, src, shaper = job
+        worker = RowsExportWorker(store, read, columns=src, shaper=shaper,
+                                  out_columns=list(columns), path=path, unbuilt=unbuilt)
+        return self._run_job(store, worker, on_done, on_error, on_progress)
+
+    def layer_row_counts(self) -> dict | None:
+        """Rows in each built layer (from its file's metadata; remembered
+        while the file is unchanged). None without a build."""
+        import polars as pl
+
+        from . import partcache
+
+        store = self.session.store
+        if store is None:
+            return None
+        memo = getattr(self, "_row_counts", None)
+        if memo is None or memo[0] is not store:
+            memo = self._row_counts = (store, {})
+        out = {}
+        for lay in sorted(store.cached_layers()):
+            path = partcache.layer_path(store, lay)
+            stamp = partcache.file_stamp(path) if path is not None else None
+            if stamp is None:
+                continue
+            hit = memo[1].get(lay)
+            if hit is None or hit[0] != stamp:
+                n = pl.scan_parquet(str(path), glob=False).select(pl.len()).collect().item()
+                hit = memo[1][lay] = (stamp, int(n))
+            out[lay] = hit[1]
+        return out
+
+    def _span_job(self, wanted: set, layers, filters, state):
+        """What a job over a span of layers needs: (store, the built layers to
+        read, the unbuilt ones, the shaping snapshot, the filters, the span,
+        the layer column's name, the source columns to query, a
+        ``spanshape.SpanShaper``), or an error message."""
         from . import plotneeds
         from .spanshape import SpanShaper
-        from .workers import SummaryWorker
 
         store = self.session.store
         if store is None:
@@ -1825,11 +1891,15 @@ class AppController(QObject):
         built = set(store.cached_layers())
         read = [L for L in span if L in built]
         unbuilt = [L for L in span if L not in built]
-        state = self._shape_state(copy_state=True)
-        filters = list(self._filter if filters is None else filters)
+        if state is None:
+            state = self._shape_state(copy_state=True)
+            filters = list(self._filter if filters is None else filters)
+        else:
+            filters = list(state.get("filters", self._filter) if filters is None
+                           else filters)
         renames = state["renames"]
         layer = renames.get("layer", "layer")
-        need = plotneeds.depends_on({*keys, *numeric, *text, *collect, layer},
+        need = plotneeds.depends_on({*wanted, layer},
                                     derivations=state["derivations"], filters=filters)
         if renames.get("part_id", "part_id") in need:
             need.add("part_id")
@@ -1842,12 +1912,12 @@ class AppController(QObject):
             extra=self.pipeline_columns())
         shaper = SpanShaper(lambda df, st=state: _base_with(df, st), state["derivations"],
                             renames, state["removed"], filters)
-        spec = (self._summary_cache(store, state, filters, span)
-                if cache and not collect else None)
+        return store, read, unbuilt, state, filters, span, layer, columns, shaper
+
+    def _run_job(self, store, worker, on_done, on_error, on_progress):
+        """Run ``worker`` (progress / finished / error signals, ``cancel()``)
+        on its own thread as a ``SummaryJob``."""
         thread = QThread(self)
-        worker = SummaryWorker(store, read, columns=columns, shaper=shaper, keys=keys,
-                               numeric=numeric, text=text, layer=layer, unbuilt=unbuilt,
-                               collect=collect, cache=spec)
         worker.moveToThread(thread)
         job = SummaryJob(thread, worker)
         thread.started.connect(worker.run)
@@ -2099,7 +2169,7 @@ class AppController(QObject):
         return jobs
 
     def side_job_running(self) -> bool:
-        """An Excel template is being written (it can't be stopped midway)."""
+        """A Parts table is being written (it can't be stopped midway)."""
         return self._side_thread is not None
 
     def threads_running(self) -> bool:

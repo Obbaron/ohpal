@@ -162,22 +162,23 @@ def find_build_inputs(build_root: Path) -> tuple[Path | None, Path | None]:
 
 
 class TemplateWorker(QObject):
-    """Writes one build's samples-template workbook (New ▸ Excel template).
-
-    With a BuildStarted .dhxml the template is the full one (part bounds, plus
-    QuantAM process parameters when a parts CSV is there too); with only a
-    QuantAM parts CSV it is the reduced, point-based one. Emits
-    ``(out_path, kind, n_parts)`` with kind "full" or "reduced"."""
+    """Writes a build folder's Parts table (New ▸ Parts table) without
+    opening the build (``partstable``): its parts as the app names them (the
+    part assignment saved with the build, else config.toml's), the .dhxml's
+    designed bounds, the QuantAM process parameters, and what was imported
+    for the parts. Emits ``(out_path, kind, notes)``, kind "full" (a .dhxml)
+    or "reduced" (only a parts CSV: positions, no bounds)."""
 
     finished = pyqtSignal(object)
     error = pyqtSignal(str)
     NOTHING = ("This folder has no BuildStarted .dhxml and no QuantAM parts "
-               "CSV, so there is nothing to build the Excel from.")
+               "CSV, so there are no parts to list.")
 
     def __init__(self, build_root, out_path) -> None:
         super().__init__()
         self._build_root = Path(build_root)
         self._out = Path(out_path)
+        self._notes: list[str] = []
 
     @pyqtSlot()
     def run(self) -> None:
@@ -186,22 +187,29 @@ class TemplateWorker(QObject):
             if dhxml is None and quant is None:
                 self.error.emit(self.NOTHING)
                 return
-            from ohpal.ampm import template
+            from . import partstable
 
-            self._out.parent.mkdir(parents=True, exist_ok=True)
+            build_id = self._build_root.name
             if dhxml is not None:
-                template.make_template(dhxml, self._out, quant=quant)
-                kind = "full"
-            else:
-                template.make_template_from_quant(
-                    quant, self._out, build_id=self._build_root.name)
-                kind = "reduced"
+                from ohpal.core.build import BuildParts
+
+                build_id = BuildParts.from_dhxml(dhxml).build_id or build_id
+            # As the app names the parts, with what was imported for them.
+            derivations, removed, renames = partstable.saved_columns(self._build_root)
+            table = partstable.plain_table(
+                build_id=build_id, method=partstable.folder_method(self._build_root),
+                dhxml=dhxml, quant=quant, key=renames.get("part_id", "part_id"),
+                derivations=derivations, removed=removed)
+            self._out.parent.mkdir(parents=True, exist_ok=True)
+            partstable.write(table, self._out)
+            kind = "full" if dhxml is not None else "reduced"
+            self._notes = list(table.notes)
         except SystemExit as exc:  # ohpal helpers can call sys.exit()
             self.error.emit(f"Aborted: {exc}")
         except Exception as exc:  # noqa: BLE001 — a clear one-line reason
             self.error.emit(f"{type(exc).__name__}: {exc}")
         else:
-            self.finished.emit((self._out, kind))
+            self.finished.emit((self._out, kind, self._notes))
 
 
 def file_id(path) -> str:
@@ -712,6 +720,57 @@ class SummaryWorker(QObject):
                 unbuilt=self._unbuilt, progress=self.progress.emit,
                 cancelled=lambda: self._cancelled, cache=self._cache)
             self.finished.emit(result)
+        except Exception as exc:  # noqa: BLE001 - reported, never raised on the thread
+            self.error.emit(f"{type(exc).__name__}: {exc}")
+
+
+class RowsExportWorker(QObject):
+    """Export to Excel ▸ Rows: the rows of the chosen layers, shaped and
+    filtered as the grid is (``spanshape.write_rows``), into a workbook a
+    layer at a time (``partstable.RowsWriter``: new sheets past Excel's
+    limit). Only built layers are read. ``finished({"path", "rows",
+    "sheets", "unbuilt", "plan"})``, or ``finished(None)`` when cancelled
+    (no file is written then); ``error(message)``."""
+
+    progress = pyqtSignal(int, int)
+    finished = pyqtSignal(object)
+    error = pyqtSignal(str)
+
+    def __init__(self, store, layers, *, columns, shaper, out_columns, path,
+                 unbuilt=(), sheet: str = "Rows") -> None:
+        super().__init__()
+        self._store = store
+        self._layers = list(layers)
+        self._columns = columns
+        self._shaper = shaper
+        self._out = list(out_columns)
+        self._path = path
+        self._unbuilt = list(unbuilt)
+        self._sheet = sheet
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        self._cancelled = True
+
+    def _read(self, layer):
+        return self._store.query(layers=[layer], columns=self._columns)
+
+    @pyqtSlot()
+    def run(self) -> None:
+        from .partstable import RowsWriter
+        from .spanshape import write_rows
+
+        try:
+            writer = RowsWriter(self._path, self._out, sheet=self._sheet)
+            done = write_rows(self._read, self._layers, self._shaper, self._out, writer,
+                              progress=self.progress.emit,
+                              cancelled=lambda: self._cancelled)
+            if done is None:
+                self.finished.emit(None)
+                return
+            path = writer.close()
+            self.finished.emit({"path": path, "rows": writer.rows, "sheets": writer.sheets,
+                                "unbuilt": self._unbuilt, "plan": done["plan"]})
         except Exception as exc:  # noqa: BLE001 - reported, never raised on the thread
             self.error.emit(f"{type(exc).__name__}: {exc}")
 

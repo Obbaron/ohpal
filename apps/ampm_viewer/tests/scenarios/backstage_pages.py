@@ -43,7 +43,7 @@ w = MainWindow(); w.resize(1300, 800); w.show(); c, s, bs = w.controller, w.sess
 f = bs.ds_form
 
 # -- sidebar: New is a menu; DataStore / Info / Close only when they apply -------
-assert [a.text() for a in bs.new_menu.actions()] == ["Single build", "Stacked build", "Excel template"]
+assert [a.text() for a in bs.new_menu.actions()] == ["Single build", "Stacked build", "Parts table"]
 for gone in ("btn_stack", "btn_excel", "btn_export", "tile_open"):
     assert not hasattr(bs, gone), gone
 assert bs.btn_datastore.isHidden() and bs.btn_info.isHidden() and bs.btn_close.isHidden()
@@ -55,7 +55,7 @@ bs.act_new_single.trigger(); bs.tile_new.click()
 bs.act_new_stack.trigger()
 assert asked == ["single", "single", "stack"], asked
 assert [t.findChildren(type(bs.info_title))[0].text() for t in (bs.tile_new, bs.tile_stack, bs.tile_excel)] \
-    == ["Single build", "Stacked build", "Excel template"]
+    == ["Single build", "Stacked build", "Parts table"]
 bs.show_library_page(); pump()
 assert bs.main_stack.currentIndex() == LIBRARY and not bs.btn_close.isHidden()
 bs.btn_close.click(); pump()

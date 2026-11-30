@@ -14,6 +14,7 @@ actual data and plot actions are inert, to be connected in a later pass.
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 from PyQt6.QtCore import QEvent, Qt, QSize, QTimer, pyqtSignal
 from PyQt6.QtGui import QKeySequence, QPainter, QPalette, QPen, QShortcut
@@ -2187,39 +2188,284 @@ class MainWindow(QMainWindow):
         if staged:
             self._run("parts_csv_import", items=[list(s) for s in staged])
 
+    # -- Export to Excel ------------------------------------------------------
     def _export_excel(self) -> None:
+        """Export to Excel: the dialog, then the Parts table or the rows."""
         dt = self._data_tab
         if dt is None or self.session.result is None:
             self.set_status("Load a build before exporting.")
             return
+        from pathlib import Path
+
+        from . import parts_view
         from .export_dialog import ExcelExportDialog
 
         store = self.session.store
+        root = self.controller._build_root
+        layers = list(store.layers) if store is not None else []
         dlg = ExcelExportDialog(
-            dt._columns, self,
-            layers=list(store.layers) if store is not None else [],
-            current_layer=self.session.current_layer,
+            dt._columns, self, layers=layers, current_layer=self.session.current_layer,
             renames=self.session.renames,
-        )
+            start_dir=str(root) if root is not None else None,
+            build_name=root.name if root is not None else "export",
+            view=dt.view(), parts=self._parts_plain,
+            summary_columns=self._summary_headers, row_count=self._export_row_count,
+            filters=self.controller.filters(),
+            preview_rows=lambda: self.session.result.df if self.session.result else None,
+            remembered=(parts_view.load_state(self._grid_cache_dir).get("export")
+                        if self._grid_cache_dir is not None else None))
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
+        if self._grid_cache_dir is not None:  # (next time: start from these)
+            kept = parts_view.load_state(self._grid_cache_dir)
+            kept["export"] = dlg.remember()
+            parts_view.save_state(self._grid_cache_dir, kept)
+            self._parts_state["export"] = kept["export"]
         spec = dlg.result_values()
         self._start_export(spec)
-        # An output, not an undo step — but a macro being recorded keeps it
+        # An output, not an undo step, but a macro being recorded keeps it
         # (what to write, never where: a run asks for the file).
-        from pathlib import Path
-
         self.actions.note(
             "export_excel", mode=spec["mode"], scope=list(spec["scope"]),
             sheet=spec["sheet"], respect_filters=spec["respect_filters"],
-            key=spec.get("key"), values=[list(v) for v in spec.get("values") or []],
+            summary=bool(spec.get("summary")), parts_off=list(spec.get("parts_off") or []),
             columns=spec.get("columns"), path=spec["path"],
             filename=Path(spec["path"]).name)
 
+    def _export_state(self, state=None) -> dict:
+        """The shaping an export runs with: the live one, or a macro step's
+        snapshot (columns, renames, filters) over the live load recipe."""
+        import copy
+
+        full = self.controller._shape_state(copy_state=True)
+        full["filters"] = list(self.controller.filters())
+        if state:
+            full.update(derivations=copy.deepcopy(state["derivations"]),
+                        removed=list(state["removed"]), renames=dict(state["renames"]),
+                        filters=list(state.get("filters") or []))
+        return full
+
+    def _parts_plain(self, state=None):
+        """The Parts table of the open build, without anything from the rows
+        (``partstable.plain_table``), or why there is none."""
+        from ohpal.ampm.parts import QuantAMParts  # noqa: F401 (the parts CSV reader)
+
+        from . import partstable, stackbuild
+        from .workers import find_build_inputs
+
+        c = self.controller
+        store = self.session.store
+        if store is None:
+            return "Open a build first."
+        if stackbuild.is_stack(store):
+            return "Not for a stacked build yet: export its steps' Parts tables."
+        cfg = c._config or {}
+        root = c._build_root
+        dhxml, quant = cfg.get("DHXML"), cfg.get("PARTS_CSV")
+        if (not dhxml or not quant) and root is not None:   # (the folder's)
+            found = find_build_inputs(Path(root))
+            dhxml, quant = dhxml or found[0], quant or found[1]
+        dhxml = dhxml if dhxml and Path(dhxml).is_file() else None
+        quant = quant if quant and Path(quant).is_file() else None
+        st = state or self._export_state()
+        key = st["renames"].get("part_id", "part_id")
+        build_id = root.name if root is not None else "build"
+        if dhxml:
+            try:
+                from ohpal.core.build import BuildParts
+
+                build_id = BuildParts.from_dhxml(dhxml).build_id or build_id
+            except Exception:  # noqa: BLE001 - the table says what's wrong
+                pass
+        try:
+            return partstable.plain_table(
+                build_id=build_id, method=partstable.method_of(cfg), dhxml=dhxml,
+                quant=quant, key=key, derivations=st["derivations"], removed=st["removed"])
+        except Exception as exc:  # noqa: BLE001 - shown in the dialog
+            return f"No Parts table: {exc}"
+
+    def _parts_stats(self, numeric, constant) -> list:
+        """The statistics the Parts view shows (its chosen ones, else its
+        defaults), for these columns."""
+        from . import parts_view
+
+        dt = self._data_tab
+        stats = dt.parts.stats if dt is not None else None
+        if stats is None:
+            stats = parts_view.default_stats(numeric, constant, self.session.renames)
+        return [tuple(s) for s in stats]
+
+    def _summary_headers(self) -> list[str]:
+        """What Include summary columns adds (before the rows are read: the
+        per-part calculations appear once they are)."""
+        from . import parts_view, partstable
+
+        res = self.session.result
+        schema = dict(res.df.schema) if res is not None and res.df is not None else {}
+        key = self.controller.part_id_display()
+        numeric, _text = parts_view.request(schema, key,
+                                            self.session.renames.get("layer", "layer"))
+        stats = self._parts_stats(numeric, [])
+        return [partstable.ROWS, partstable.FIRST, partstable.LAST,
+                *[parts_view.header_of(c, s) for c, s in stats if c in numeric]]
+
+    def _export_row_count(self, scope) -> int | None:
+        """How many rows a scope holds before filters (None: unknown)."""
+        store = self.session.store
+        if store is None:
+            return None
+        mode, lo, hi = scope
+        if mode == "current":
+            res = self.session.result
+            return int(res.total_rows) if res is not None else None
+        try:
+            counts = self.controller.layer_row_counts()
+        except Exception:  # noqa: BLE001
+            return None
+        if counts is None:
+            return None
+        return sum(n for L, n in counts.items()
+                   if (lo is None or L >= lo) and (hi is None or L <= hi))
+
     def _start_export(self, spec, state=None) -> None:
-        """Query the export's span and write the file. ``state`` (a shaping
-        snapshot) pins what is written to the data as it stood when the export
-        was asked for — a macro's later steps must not change it."""
+        """Write an export. ``state`` (a macro step's shaping snapshot) pins it
+        to the data as it stood then; without it (the dialog) the folder is
+        shown in Explorer when the file is written."""
+        mode = spec.get("mode")
+        if mode == "summary":       # (a macro recorded before the Parts table)
+            self._start_legacy_export(spec, state)
+        elif mode in ("rows", "raw"):
+            self._export_rows(spec, state)
+        elif mode == "parts":
+            self._export_parts(spec, state)
+        else:
+            self.set_status(f"Export failed: unknown export {mode!r}.")
+
+    def _span_of(self, scope):
+        mode, lo, hi = scope
+        if mode == "current":
+            cur = self.session.current_layer
+            return (cur, cur)
+        if mode == "range":
+            return (lo, hi)
+        if mode == "single":
+            return (lo, lo)
+        return None
+
+    def _export_rows(self, spec, state=None) -> None:
+        full = self._export_state(state)
+        columns = list(spec.get("columns") or self._data_tab._columns)
+        filters = full["filters"] if spec.get("respect_filters", True) else []
+        path = spec["path"]
+        name = Path(path).name
+
+        def progress(done, total):
+            self.set_background_job(f"Exporting rows to {name}… {100 * done // max(total, 1)}%",
+                                    on_cancel=lambda: job.cancel())
+
+        def done(result):
+            self.set_background_job(None)
+            if result is None:
+                self.set_status(f"Export cancelled: {name} was not written.")
+                return
+            sheets = result["sheets"]
+            text = (f"Exported {result['rows']:,} rows to {name}"
+                    + (f" ({sheets} sheets)" if sheets > 1 else "") + ".")
+            if result["unbuilt"]:
+                n = len(result["unbuilt"])
+                text += f" {n} layer{'s' if n != 1 else ''} not built yet were left out."
+            self._export_written(result["path"], text, reveal=state is None)
+
+        def failed(message):
+            self.set_background_job(None)
+            self.set_status(f"Export failed: {message.strip().splitlines()[-1]}")
+
+        job = self.controller.start_rows_export(
+            columns, path=path, layers=self._span_of(spec["scope"]), filters=filters,
+            state=full, on_done=done, on_error=failed, on_progress=progress)
+        if isinstance(job, str):
+            self.set_status(f"Export failed: {job}")
+            return
+        self.set_background_job(f"Exporting rows to {name}…", on_cancel=job.cancel)
+
+    def _export_parts(self, spec, state=None) -> None:
+        from . import parts_view, partstable
+        from . import partsummary as ps
+
+        full = self._export_state(state)
+        plain = self._parts_plain(full)
+        if isinstance(plain, str):
+            self.set_status(f"Export failed: {plain}")
+            return
+        off = set(spec.get("parts_off") or ())
+        path = spec["path"]
+        name = Path(path).name
+
+        def write(table):
+            table = table.select([c for c in table.frame.columns if c not in off])
+            try:
+                out = partstable.write(table, path, sheet=spec.get("sheet") or "Parts")
+            except Exception as exc:  # noqa: BLE001 - reported
+                self.set_status(f"Export failed: {exc}")
+                return
+            n = sum(1 for g in table.frame[table.key].to_list() if g != partstable.NO_PART)
+            text = f"Exported the Parts table ({n} parts) to {name}."
+            for note in table.notes:
+                self.log_bus.log_line(note)
+            self._export_written(out, text, reveal=state is None)
+
+        if not spec.get("summary"):
+            write(plain)
+            return
+        key = plain.key
+        res = self.session.result
+        schema = dict(res.df.schema) if res is not None and res.df is not None else {}
+        numeric, text = parts_view.request(schema, key, full["renames"].get("layer", "layer"))
+        filters = full["filters"] if spec.get("respect_filters", True) else []
+
+        def progress(done, total):
+            self.set_background_job(
+                f"Exporting the Parts table: reading every row… {100 * done // max(total, 1)}%",
+                on_cancel=lambda: job.cancel())
+
+        def done(result):
+            self.set_background_job(None)
+            if result is None:
+                self.set_status(f"Export cancelled: {name} was not written.")
+                return
+            combined = ps.combine(result.summary)
+            constant = parts_view.constant_columns(combined, key, numeric, text)
+            stats = self._parts_stats([c for c in numeric if c not in constant], constant)
+            frame = partstable.summary_frame(
+                combined, key=key, numeric=numeric, text=text, stats=stats,
+                tainted=getattr(result.plan, "tainted", ()), skip=plain.frame.columns)
+            write(plain.with_summary(frame))
+
+        def failed(message):
+            self.set_background_job(None)
+            self.set_status(f"Export failed: {message.strip().splitlines()[-1]}")
+
+        job = self.controller.start_summary(
+            (key,), numeric, text, layers=self._span_of(spec["scope"]), filters=filters,
+            state=full, on_done=done, on_error=failed, on_progress=progress)
+        if isinstance(job, str):
+            self.set_status(f"Export failed: {job}")
+            return
+        self.set_background_job("Exporting the Parts table: reading every row…",
+                                on_cancel=job.cancel)
+
+    def _export_written(self, path, text: str, *, reveal: bool) -> None:
+        """Said in the status bar; the folder shown with the file selected
+        (not for a macro's export: it says where it wrote)."""
+        self.set_status(text if reveal else f"{text[:-1]} ({path}).")
+        if reveal:
+            from .message_dialog import reveal as show
+
+            show(path)
+
+    def _start_legacy_export(self, spec, state=None) -> None:
+        """A Summary export recorded in a macro before the Parts table: query
+        the span and write the file, as it was then."""
         mode, lo, hi = spec["scope"]
         if mode == "current":  # the layer on screen -> a single-layer query
             cur = self.session.current_layer
@@ -2227,8 +2473,6 @@ class MainWindow(QMainWindow):
         else:
             qmode, qlo, qhi = mode, lo, hi
         self.set_status("Exporting…")
-        # Every row (not a plot's sample): the export's numbers are the data's.
-        # Only the columns it needs, so the whole build fits in memory.
         self.controller.query_for(
             qmode, qlo, qhi,
             lambda raw, s=spec, st=state: self._write_export(s, raw, st),
@@ -2799,7 +3043,7 @@ class MainWindow(QMainWindow):
             self.backstage.show_start_page()
             return
         if self.controller.side_job_running():
-            self.set_status("Wait for the Excel template to be written, then close.")
+            self.set_status("Wait for the Parts table to be written, then close.")
             return
         lost = [f"{job} is stopped" for job in self.controller.running_jobs()]
         if self.recorder.active:

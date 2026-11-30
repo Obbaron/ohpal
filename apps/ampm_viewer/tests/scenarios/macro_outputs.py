@@ -18,9 +18,9 @@ def drain(limit=180):
     t0 = time.time()
     while time.time() - t0 < limit:
         app.processEvents()
-        if not c._queue and c._current is None and not c._busy:
+        if not c._queue and c._current is None and not c._busy and not c._summary_jobs:
             for _ in range(30): app.processEvents()
-            if not c._queue and c._current is None: return
+            if not c._queue and c._current is None and not c._summary_jobs: return
         time.sleep(0.02)
     raise SystemExit("queue never drained")
 drain()

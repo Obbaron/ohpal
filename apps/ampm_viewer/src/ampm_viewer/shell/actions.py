@@ -568,35 +568,44 @@ class Actions(QObject):
         out += self._span_issues(span, single_ok=ps.is_layer_viewer)
         return out
 
-    def _do_export_excel(self, mode, scope, path, sheet="Export",
+    def _do_export_excel(self, mode, scope, path, sheet=None,
                          respect_filters=True, key=None, values=None,
-                         columns=None, filename=None) -> Outcome:
+                         columns=None, filename=None, summary=False,
+                         parts_off=None) -> Outcome:
         spec = {
-            "mode": mode, "scope": tuple(scope), "path": path, "sheet": sheet,
+            "mode": mode, "scope": tuple(scope), "path": path,
+            "sheet": sheet or ("Parts" if mode == "parts" else "Rows"),
             "respect_filters": bool(respect_filters), "key": key,
             "values": [tuple(v) for v in (values or [])],
             "columns": list(columns) if columns else None,
+            "summary": bool(summary), "parts_off": list(parts_off or []),
         }
         self._host._start_export(spec, self._shape_state())
         return Outcome(True)
 
-    def _check_export_excel(self, sim, ctx, mode, scope, path=None, sheet="Export",
+    def _check_export_excel(self, sim, ctx, mode, scope, path=None, sheet=None,
                             respect_filters=True, key=None, values=None,
-                            columns=None, filename=None) -> list[str]:
+                            columns=None, filename=None, summary=False,
+                            parts_off=None) -> list[str]:
         cols = set(sim.current())
         out = []
-        if mode == "summary":
+        if mode == "summary":   # (recorded before the Parts table)
             wanted = [key] + [c for c, _agg in (values or [])]
             if not values:
                 out.append("The export has no value columns.")
-        elif mode == "raw":
+        elif mode in ("raw", "rows"):
             wanted = list(columns or [])
+        elif mode == "parts":
+            if not self._c.has_part_assignment():
+                out.append("This build has no parts to list.")
+            wanted = []
         else:
             return [f"Unknown export type {mode!r}."]
         for name in dict.fromkeys(wanted):
             if name not in cols:
                 out.append(f"Unknown column: {name!r}")
-        out += self._span_issues(scope)
+        if mode != "parts" or summary:
+            out += self._span_issues(scope)
         return out
 
     def undo(self) -> str | None:
