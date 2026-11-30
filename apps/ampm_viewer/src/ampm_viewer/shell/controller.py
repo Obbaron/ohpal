@@ -83,6 +83,9 @@ class AppController(QObject):
         # The Data tab's DBSCAN (a cluster column): one run at a time.
         self._cluster_thread: QThread | None = None
         self._cluster_worker = None
+        # Per-group summaries (Parts view, per-part plots): each its own
+        # thread over the built layers, any number at once.
+        self._summary_jobs: set = set()
         # All queries (grid + per-plot spans) serialize through one worker to
         # avoid concurrent cache builds racing. Each item: dict(span, dest, label,
         # coalesce). Grid requests coalesce (latest wins); plot requests don't.
@@ -1778,6 +1781,80 @@ class AppController(QObject):
     def cluster_running(self) -> bool:
         return self._cluster_thread is not None
 
+    def start_summary(self, keys, numeric=(), text=(), *, layers=None, on_done,
+                      on_error=None, on_progress=None):
+        """Summarise the rows the grid's shaping and filters keep, per group of
+        ``keys`` (display names), one layer at a time on its own thread
+        (``workers.SummaryWorker``): ``numeric`` / ``text`` columns as
+        ``partsummary`` does, calculated columns aggregating across layers
+        over the whole span (``spanshape``). ``layers``: None (every layer)
+        or (lo, hi); only built layers are read, the rest listed in the
+        result's ``unbuilt``. The shaping is a snapshot: later changes don't
+        reach a running job.
+
+        Calls ``on_done(result)`` (a ``spanshape.Result``; None when
+        cancelled), ``on_error(message)``, ``on_progress(done, total)``.
+        Returns a ``SummaryJob`` (``cancel()``), or an error message."""
+        from . import plotneeds
+        from .spanshape import SpanShaper
+        from .workers import SummaryWorker
+
+        store = self.session.store
+        if store is None:
+            return "Open a build first."
+        lo, hi = (layers if layers is not None else (None, None))
+        span = [L for L in store.layers
+                if (lo is None or L >= lo) and (hi is None or L <= hi)]
+        built = set(store.cached_layers())
+        read = [L for L in span if L in built]
+        unbuilt = [L for L in span if L not in built]
+        state = self._shape_state(copy_state=True)
+        filters = list(self._filter)
+        renames = state["renames"]
+        layer = renames.get("layer", "layer")
+        need = plotneeds.depends_on({*keys, *numeric, *text, layer},
+                                    derivations=state["derivations"], filters=filters)
+        if renames.get("part_id", "part_id") in need:
+            need.add("part_id")
+        if state["excluded"]:
+            need.add(renames.get("part_id", "part_id"))
+        loaded = self._query_columns(store)
+        columns = plotneeds.sources_for(
+            need, derivations=state["derivations"], renames=renames,
+            available=loaded if loaded is not None else store.columns,
+            extra=self.pipeline_columns())
+        shaper = SpanShaper(lambda df, st=state: _base_with(df, st), state["derivations"],
+                            renames, state["removed"], filters)
+        thread = QThread(self)
+        worker = SummaryWorker(store, read, columns=columns, shaper=shaper, keys=keys,
+                               numeric=numeric, text=text, layer=layer, unbuilt=unbuilt)
+        worker.moveToThread(thread)
+        job = SummaryJob(thread, worker)
+        thread.started.connect(worker.run)
+        if on_progress is not None:
+            worker.progress.connect(on_progress)
+
+        def done(result) -> None:
+            job.finished = True
+            if store is self.session.store:
+                on_done(result)
+
+        def failed(message: str) -> None:
+            job.finished = True
+            if on_error is not None and store is self.session.store:
+                on_error(message)
+
+        worker.finished.connect(done)
+        worker.error.connect(failed)
+        worker.finished.connect(thread.quit)
+        worker.error.connect(thread.quit)
+        release_after(thread, worker)  # not deleteLater: see workers
+        thread.finished.connect(thread.deleteLater)
+        thread.finished.connect(lambda j=job: self._summary_jobs.discard(j))
+        self._summary_jobs.add(job)
+        thread.start()
+        return job
+
     def cluster_layers(self) -> list[int]:
         """The layers a cluster run reads: every built one."""
         store = self.session.store
@@ -1971,8 +2048,9 @@ class AppController(QObject):
     def threads_running(self) -> bool:
         """Any worker thread still running (after ``shutdown``, one that is
         finishing its current step)."""
+        jobs = [j.thread for j in list(self._summary_jobs)]
         for thread in (self._thread, self._mask_thread, self._side_thread,
-                       self._dbscan_thread, self._cluster_thread):
+                       self._dbscan_thread, self._cluster_thread, *jobs):
             try:
                 if thread is not None and thread.isRunning():
                     return True
@@ -2015,6 +2093,30 @@ class AppController(QObject):
                         thread.wait(2000)
             except RuntimeError:
                 pass
+        # Summaries stop between layers: at most one layer's read to wait for.
+        for job in list(self._summary_jobs):
+            job.cancel()
+            try:
+                job.thread.quit()
+                job.thread.wait(8000)
+            except RuntimeError:
+                pass
+
+
+class SummaryJob:
+    """A running ``start_summary``: ``cancel()`` stops it after the layer it
+    is on (its ``on_done`` then gets None); ``finished`` once it has
+    reported."""
+
+    def __init__(self, thread, worker) -> None:
+        self.thread, self.worker = thread, worker
+        self.finished = False
+
+    def cancel(self) -> None:
+        try:
+            self.worker.cancel()
+        except RuntimeError:  # already gone: it finished meanwhile
+            pass
 
 
 def _size_text(size: int) -> str:
@@ -2100,6 +2202,16 @@ def _corrected(df, c: dict):
 
 def _shape_with(df, state: dict):
     """The grid's shaping of ``df`` under ``state`` (``_shape_state``)."""
+    df = _base_with(df, state)
+    if state["derivations"]:
+        df = derive.apply(df, state["derivations"], state["renames"])
+    drop = [c for c in state["removed"] if c in df.columns]
+    return df.drop(drop) if drop else df
+
+
+def _base_with(df, state: dict):
+    """The grid's shaping before the calculations: mask, part filter,
+    correction, renames."""
     # Masking first: drop points outside the STL layer polygons, using the
     # raw source columns ("Demand X"/"Demand Y"/"layer") before any rename.
     df = _masked(df, state["mask"])
@@ -2120,7 +2232,4 @@ def _shape_with(df, state: dict):
         rmap = {o: n for o, n in renames.items() if o in df.columns and n != o}
         if rmap:
             df = df.rename(rmap)
-    if state["derivations"]:
-        df = derive.apply(df, state["derivations"], renames)
-    drop = [c for c in state["removed"] if c in df.columns]
-    return df.drop(drop) if drop else df
+    return df

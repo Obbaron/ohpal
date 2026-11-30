@@ -100,12 +100,12 @@ def _finite(column: str) -> pl.Expr:
     """The column's finite values (NaN, infinities and nulls as null), float64:
     worked out once per frame, so each statistic's aggregation skips nulls
     instead of filtering again."""
-    x = pl.col(column).cast(pl.Float64)
+    x = pl.col(column).cast(pl.Float64, strict=False)   # (text: no numbers)
     return pl.when(x.is_finite()).then(x).alias(col(column, "_fin"))
 
 
 def _num_aggs(column: str) -> list[pl.Expr]:
-    x = pl.col(column).cast(pl.Float64)
+    x = pl.col(column).cast(pl.Float64, strict=False)
     fin = pl.col(col(column, "_fin"))
     n = fin.count()
     return [

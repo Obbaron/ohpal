@@ -666,6 +666,76 @@ def _relay(owner, proc, progress_path: Path, log_path: Path) -> dict | None:
         time.sleep(_POLL_S)
 
 
+class SummaryWorker(QObject):
+    """Per-group summaries of a build's rows, read one layer at a time off the
+    UI thread (``partsummary``), shaped as the grid is but with aggregates over
+    every layer read (``spanshape``: a pass per level of those first).
+
+    Only one layer's rows are held at a time. ``progress(done, total)`` counts
+    layer reads over every pass; ``finished(spanshape.Result)``, or
+    ``finished(None)`` when cancelled (between layers); ``error(message)``.
+    Reads only built layers (the caller's ``layers``), so it never builds one
+    while the query queue might."""
+
+    progress = pyqtSignal(int, int)
+    finished = pyqtSignal(object)
+    error = pyqtSignal(str)
+
+    def __init__(self, store, layers, *, columns, shaper, keys, numeric=(),
+                 text=(), layer: str = "layer", unbuilt=()) -> None:
+        super().__init__()
+        self._store = store
+        self._layers = list(layers)
+        self._columns = columns
+        self._shaper = shaper
+        self._keys, self._numeric, self._text = tuple(keys), tuple(numeric), tuple(text)
+        self._layer = layer
+        self._unbuilt = list(unbuilt)
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        self._cancelled = True
+
+    def _read(self, layer):
+        return self._store.query(layers=[layer], columns=self._columns)
+
+    @pyqtSlot()
+    def run(self) -> None:
+        from . import partsummary as ps
+        from .spanshape import Result
+
+        try:
+            layers = self._layers
+            acc = ps.Accumulator(self._keys, self._numeric, self._text, layer=self._layer)
+            if not layers:  # nothing built in the span
+                import polars as pl
+
+                self.finished.emit(Result(acc.summary(), self._shaper.plan(pl.DataFrame()),
+                                          [], self._unbuilt))
+                return
+            plan = self._shaper.plan(self._read(layers[0]))
+            total, done = len(layers) * (plan.levels + 1), 0
+            for level in range(1, plan.levels + 1):
+                for layer in layers:
+                    if self._cancelled:
+                        self.finished.emit(None)
+                        return
+                    self._shaper.probe(level, self._read(layer))
+                    done += 1
+                    self.progress.emit(done, total)
+                self._shaper.settle(level)
+            for layer in layers:
+                if self._cancelled:
+                    self.finished.emit(None)
+                    return
+                acc.add(self._shaper.final(self._read(layer)))
+                done += 1
+                self.progress.emit(done, total)
+            self.finished.emit(Result(acc.summary(), plan, layers, self._unbuilt))
+        except Exception as exc:  # noqa: BLE001 - reported, never raised on the thread
+            self.error.emit(f"{type(exc).__name__}: {exc}")
+
+
 class ClusterWorker(QObject):
     """The Data tab's DBSCAN, off the UI thread, the clustering itself in a
     separate process (``ampm_viewer.dbscan_job``, kind "cluster") so Cancel

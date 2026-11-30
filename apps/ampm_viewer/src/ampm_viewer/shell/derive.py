@@ -214,11 +214,21 @@ _COMPARE_OPS = {
 
 def _contains_agg(node) -> bool:
     """True if the AST subtree calls any aggregate function."""
-    for n in ast.walk(node):
-        if (isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
-                and n.func.id in _AGGREGATE):
-            return True
-    return False
+    return _count_aggs(node) > 0
+
+
+def _count_aggs(node) -> int:
+    """How many aggregate calls the AST subtree (or list of them) holds."""
+    nodes = node if isinstance(node, list) else [node]
+    return sum(1 for root in nodes for n in ast.walk(root)
+               if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+               and n.func.id in _AGGREGATE)
+
+
+def _refs(node, mapping) -> list[str]:
+    """The columns an AST subtree reads."""
+    return [mapping[n.id] for n in ast.walk(node)
+            if isinstance(n, ast.Name) and n.id in mapping]
 
 
 def _build_value(node, mapping, funcs, ctx=None):
@@ -233,6 +243,13 @@ def _build_value(node, mapping, funcs, ctx=None):
     materialised to a temp column first (its ``.over`` broadcast to rows), and
     the outer aggregate reduces that column. Inner materialisations are appended
     before outer ones, so the stages come out in dependency order.
+
+    ``ctx["span"]`` (``spanshape``: shaping a build layer by layer) sees every
+    aggregate call, numbered in compile order within ``ctx["owner"]`` (a
+    derivation, or the filters), with the columns it is grouped by (every
+    enclosing ``by`` / group, ``ctx["over"]``): it may replace the call by a
+    column of whole-build values, or note it for a pass over the rows.
+    ``ctx["stage"]`` False (conditions) compiles a nested aggregate inline.
     """
     import polars as pl
 
@@ -285,11 +302,17 @@ def _build_value(node, mapping, funcs, ctx=None):
     if isinstance(node, ast.Call):
         if isinstance(node.func, ast.Attribute) and node.func.attr == "__over__":
             # `expr by [a, b]` -> expr.over([a, b]) — per-aggregate grouping.
-            base = _build_value(node.func.value, mapping, funcs, ctx)
             cols = [a.value for a in node.args
                     if isinstance(a, ast.Constant) and isinstance(a.value, str)]
             if not cols:
                 raise DeriveError("'by' needs at least one column.")
+            if ctx is not None:  # the aggregates inside know their group
+                ctx.setdefault("over", []).append(cols)
+            try:
+                base = _build_value(node.func.value, mapping, funcs, ctx)
+            finally:
+                if ctx is not None:
+                    ctx["over"].pop()
             return base.over(cols)
         if isinstance(node.func, ast.Name) and node.func.id == "__mask__":
             # `[x] where [cond]` -> keep x where cond, else null (so a reducer
@@ -303,19 +326,47 @@ def _build_value(node, mapping, funcs, ctx=None):
         arity, fn = funcs[fname]
         if len(node.args) != arity or node.keywords:
             raise DeriveError(f"{fname}() takes {arity} argument(s).")
+        span = ctx.get("span") if ctx is not None else None
+        site = None
+        if span is not None and fname in _AGGREGATE:
+            site = ctx["agg_i"]
+            ctx["agg_i"] += 1
+            keys = tuple(dict.fromkeys(c for grp in ctx["over"] for c in grp))
+            done = span.replace(ctx["owner"], site, keys)
+            if done is not None:  # whole-build values, joined in beforehand
+                ctx["agg_i"] += _count_aggs(list(node.args))
+                return done
         # Nested aggregation: an aggregate over an argument that itself
         # aggregates. Materialise the inner argument first so this reduction
         # operates on a plain column (Polars can't nest .over() correctly).
-        if (ctx is not None and fname in _AGGREGATE
+        if (ctx is not None and ctx.get("stage", True) and fname in _AGGREGATE
                 and _contains_agg(node.args[0])):
-            inner = _build_value(node.args[0], mapping, funcs, ctx)
+            # (a stage is evaluated on its own, outside any enclosing group)
+            outer, ctx["over"] = ctx.get("over", []), []
+            try:
+                inner = _build_value(node.args[0], mapping, funcs, ctx)
+            finally:
+                ctx["over"] = outer
             tmp = f"__agg{ctx['n']}"
             ctx["n"] += 1
             ctx["stages"].append((tmp, inner))
-            return fn(pl.col(tmp))
+            arg = pl.col(tmp)
+        else:
+            arg = None
+        if site is not None:
+            args = [arg] if arg is not None else [
+                _build_value(a, mapping, funcs, ctx) for a in node.args]
+            span.seen(ctx["owner"], site, fname, keys, args[0],
+                      refs=_refs(node.args[0], mapping),
+                      inner=range(site + 1, ctx["agg_i"]))
+            return fn(*args)
+        if arg is not None:
+            return fn(arg)
         return fn(*[_build_value(a, mapping, funcs, ctx) for a in node.args])
     if isinstance(node, ast.Name):
         if node.id in mapping:
+            if ctx is not None and ctx.get("span") is not None:
+                ctx["span"].ref(ctx["owner"], mapping[node.id])
             return pl.col(mapping[node.id])
         raise DeriveError(
             f"Unknown name {node.id!r} — reference columns in [brackets]."
@@ -329,7 +380,7 @@ def _build_value(node, mapping, funcs, ctx=None):
     raise DeriveError("Unsupported expression.")
 
 
-def _build_predicate(node, mapping, funcs):
+def _build_predicate(node, mapping, funcs, ctx=None):
     """Compile a condition — like _build_value, but the top level must be a
     boolean (a comparison / and / or / not), as a Group-label rule requires."""
     body = node.body if isinstance(node, ast.Expression) else node
@@ -340,11 +391,22 @@ def _build_predicate(node, mapping, funcs):
         raise DeriveError(
             "Condition must be a comparison (use <, >, ==, and, or)."
         )
-    return _build_value(node, mapping, funcs)
+    return _build_value(node, mapping, funcs, ctx)
 
 
 # -- public compile -----------------------------------------------------
-def _compile_formula(text: str, columns):
+def span_ctx(span, owner: str, *, stage: bool = True, over=None) -> dict:
+    """A compile context for shaping layer by layer (see ``_build_value``):
+    ``owner`` a derivation's name (or ``FILTERS``), ``over`` a group the
+    whole formula is evaluated in, ``stage`` False for conditions."""
+    return {"stages": [], "n": 0, "span": span, "owner": owner, "agg_i": 0,
+            "stage": stage, "over": [list(over)] if over else []}
+
+
+FILTERS = "\x1ffilters"   # the filters' owner name (not a column name)
+
+
+def _compile_formula(text: str, columns, ctx=None):
     """Compile a formula to (stages, final_expr).
 
     ``stages`` are (temp_name, expr) materialisations to apply in order (for
@@ -352,7 +414,7 @@ def _compile_formula(text: str, columns):
     column expression, which may reference the staged temp columns.
     """
     tree, mapping = _parse(text, columns, "Expression")
-    ctx = {"stages": [], "n": 0}
+    ctx = ctx if ctx is not None else {"stages": [], "n": 0}
     expr = _build_value(tree, mapping, _functions(), ctx)
     return ctx["stages"], expr
 
@@ -362,28 +424,38 @@ def compile_expr(text: str, columns) -> Any:
     return _compile_formula(text, columns)[1]
 
 
-def compile_predicate(text: str, columns) -> Any:
+def compile_predicate(text: str, columns, ctx=None) -> Any:
     """Compile a boolean condition to a Polars expression. Raises DeriveError."""
     tree, mapping = _parse(text, columns, "Condition")
-    return _build_predicate(tree, mapping, _functions())
+    return _build_predicate(tree, mapping, _functions(), ctx)
 
 
 # -- application --------------------------------------------------------
-def _apply_formula(out, d):
+def _apply_formula(out, d, span=None):
     """Add a formula column to ``out``, running any staged materialisations
-    (for nested aggregation) first and cleaning up the temp columns after."""
+    (for nested aggregation) first and cleaning up the temp columns after.
+    ``span``: shaping a build layer by layer (``spanshape``)."""
     text = d["expr"]
-    stages, expr = _compile_formula(text, out.columns)
     group = d.get("group")
     # The dropdown wraps the whole formula; skip it when the formula already
     # scopes grouping per-aggregate with inline `by [...]`.
-    if group and group in out.columns and not _BY_RE.search(text or ""):
+    use_group = bool(group and group in out.columns and not _BY_RE.search(text or ""))
+    ctx = None
+    if span is not None:
+        out = span.begin(d["name"], out)
+        ctx = span_ctx(span, d["name"], over=[group] if use_group else None)
+    stages, expr = _compile_formula(text, out.columns, ctx)
+    if use_group:
         expr = expr.over(group)
     for tmp, stage_expr in stages:
         out = out.with_columns(stage_expr.alias(tmp))
+    if span is not None:
+        out = span.collect(d["name"], out)
     out = out.with_columns(expr.alias(d["name"]))
     if stages:
         out = out.drop([tmp for tmp, _ in stages])
+    if span is not None:
+        out = span.end(d["name"], out)
     return out
 
 
@@ -537,47 +609,55 @@ def _apply_cluster(out, d, renames=None):
     return out.with_columns(value.alias(d["name"])).drop("__cl")
 
 
-def _label_expr(d, columns):
+def _label_expr(d, columns, ctx=None):
     import polars as pl
 
     when = None
     for rule in d.get("rules", []):
-        cond = compile_predicate(rule["cond"], columns)
+        cond = compile_predicate(rule["cond"], columns, ctx)
         label = pl.lit(rule["label"])
         when = pl.when(cond).then(label) if when is None else when.when(cond).then(label)
     default = pl.lit(d.get("default", ""))
     return default if when is None else when.otherwise(default)
 
 
-def filter_rows(df, conditions):
+def filter_rows(df, conditions, span=None):
     """Return ``df`` keeping only rows that satisfy every condition (AND).
 
     Each condition is a boolean predicate string in the same DSL as derived
     columns. A condition that no longer compiles/evaluates against this frame
     (e.g. it references a column not present) is skipped, not raised.
+    ``span``: shaping a build layer by layer (``spanshape``).
     """
     if not conditions:
         return df
     names = df.columns
+    cur, ctx = df, None
+    if span is not None:
+        cur = span.begin(FILTERS, df)
+        ctx = span_ctx(span, FILTERS, stage=False)
     combined = None
     for cond in conditions:
         text = (cond or "").strip()
         if not text:
             continue
         try:
-            pred = compile_predicate(text, names)
+            pred = compile_predicate(text, names, ctx)
         except Exception:  # noqa: BLE001 — skip a condition this frame can't honour
             continue
         combined = pred if combined is None else (combined & pred)
     if combined is None:
         return df
     try:
-        return df.filter(combined)
+        if span is not None:
+            cur = span.collect(FILTERS, cur)
+        out = cur.filter(combined)
+        return span.end(FILTERS, out) if span is not None else out
     except Exception:  # noqa: BLE001
         return df
 
 
-def apply(df, derivations, renames=None):
+def apply(df, derivations, renames=None, span=None):
     """Return ``df`` with each derivation added as a column.
 
     Applied in order so a derivation may build on an earlier one. Any that no
@@ -585,19 +665,27 @@ def apply(df, derivations, renames=None):
     isn't in this build) is skipped rather than raising — add-time validation
     is where problems are reported. ``renames`` (original -> display) lets a
     cluster column find ``layer`` and ``Start time`` under their names.
+    ``span``: shaping a build layer by layer, aggregates over every layer
+    (``spanshape``).
     """
     out = df
     for d in derivations or []:
         try:
             kind = d.get("kind", "formula")
-            if kind == "label":
+            if kind == "label" and span is not None:
+                cur = span.begin(d["name"], out)
+                expr = _label_expr(d, out.columns,
+                                   span_ctx(span, d["name"], stage=False))
+                cur = span.collect(d["name"], cur)
+                out = span.end(d["name"], cur.with_columns(expr.alias(d["name"])))
+            elif kind == "label":
                 out = out.with_columns(_label_expr(d, out.columns).alias(d["name"]))
+            elif kind == "formula" or kind not in ("join", "cluster"):
+                out = _apply_formula(out, d, span)
             elif kind == "join":
                 out = _apply_join(out, d)
             elif kind == "cluster":
                 out = _apply_cluster(out, d, renames)
-            else:
-                out = _apply_formula(out, d)
         except Exception:  # noqa: BLE001 — skip a bad derivation, keep the rest
             continue
     return out
