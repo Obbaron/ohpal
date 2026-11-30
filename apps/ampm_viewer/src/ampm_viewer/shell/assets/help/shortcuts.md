@@ -29,7 +29,8 @@ shortcut shows it in its tooltip.
 
 | Keys | Does |
 | --- | --- |
-| **Alt+Down** / **Alt+Up** | Next / previous layer |
+| **Ctrl+R** | Switches between the [Parts view](help:parts-view) and the Layers view |
+| **Alt+Down** / **Alt+Up** | Next / previous layer (Layers view) |
 | **F2** | Renames the selected column |
 | **Ctrl+F** | Adds a [filter](help:filters) |
 | **Ctrl+N** | Opens the **New plot** menu |

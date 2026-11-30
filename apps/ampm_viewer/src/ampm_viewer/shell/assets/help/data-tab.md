@@ -7,12 +7,15 @@ context: data
 ---
 # The Data tab
 
-The Data tab shows the build as a table: one row per measured point, one layer
-at a time. It is where you prepare the data that plots and exports use.
+The Data tab is where you prepare the data that plots and exports use. It
+has two views: **Parts**, one row per part from every row of the build (see
+[The Parts view](help:parts-view)), and **Layers**, the measured points one
+layer at a time, described here. Choose one in the **View** box, first on
+the toolbar, or switch with **Ctrl+R**.
 
 ## Moving between layers
 
-The **Layer** box on the toolbar chooses the layer on screen (**Alt+Down** and
+The **Layer** box under **View** chooses the layer on screen (**Alt+Down** and
 **Alt+Up** step through them). It only stops on layers that have data. Layers that were not built, or that the mask emptied,
 are skipped. The status bar shows how many rows the layer has.
 
@@ -77,6 +80,7 @@ at the top goes back to the whole grid.
 | Bring in values from a spreadsheet | [Adding a column from Excel](help:columns-excel) |
 | Group points into clusters | [DBSCAN clusters](help:columns-dbscan) |
 | Remove or restore columns | [Renaming, removing and restoring columns](help:columns-manage) |
+| See one row per part | [The Parts view](help:parts-view) |
 | Work per part | [Parts](help:parts) |
 | Narrow the rows | [Filters](help:filters) |
 | Make a plot | [Creating a plot](help:plots-create) |

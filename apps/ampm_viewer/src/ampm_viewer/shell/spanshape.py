@@ -83,6 +83,9 @@ class Plan:
     levels: int = 0                      # passes needed before the final one
     tainted: set[str] = field(default_factory=set)   # wrong layer by layer
     filters_refused: bool = False        # the filters themselves are tainted
+    # Each derivation's (and the filters') level: 0 plain row data, > 0 made
+    # with an aggregate over layers (its values depend on the span), -1 tainted.
+    col_levels: dict = field(default_factory=dict)
 
     @property
     def refused(self) -> list[Site]:
@@ -140,8 +143,8 @@ class _Span:
         if self.mode == "plan":
             return None
         site = self.sh._sites.get((owner, index))
-        if site is None or not site.ready:
-            return None
+        if site is None or not site.ready or site.column not in self.sh._values:
+            return None   # (no pass worked it out: as the layer gives it)
         if self.mode == "final" or site.level < self.level:
             return pl.col(site.column)
         return None
@@ -227,6 +230,7 @@ class SpanShaper:
         plan.tainted = {o for o, lvl in self._col_level.items()
                         if lvl < 0 and o != derive.FILTERS}
         plan.filters_refused = self._col_level.get(derive.FILTERS, 0) < 0
+        plan.col_levels = dict(self._col_level)
         self.plan_ = plan
         for site in plan.sites:
             if site.ready:
@@ -301,20 +305,61 @@ def summarise(read: Callable[[object], pl.DataFrame], layers: Sequence, shaper: 
               keys: Sequence[str], numeric: Sequence[str] = (), text: Sequence[str] = (), *,
               layer: str = "layer", collect: Sequence[str] = (), unbuilt: Sequence = (),
               progress: Callable[[int, int], None] | None = None,
-              cancelled: Callable[[], bool] | None = None) -> Result | None:
+              cancelled: Callable[[], bool] | None = None, cache=None) -> Result | None:
     """Summarise the rows of ``layers`` (``read(layer)``: one layer's raw
     frame) as ``shaper`` shapes them, per group of ``keys``: the plan, a pass
     per level, then the final pass into a ``partsummary.Accumulator`` (and
     ``collect``'s columns gathered whole). One layer's rows are held at a
     time. ``progress(done, total)`` counts layer reads over every pass;
-    ``cancelled()`` is checked before each read: True returns None."""
+    ``cancelled()`` is checked before each read: True returns None.
+
+    ``cache`` (``partcache.CacheSpec``): each column's numbers are taken from
+    the cache for the layers it holds, and only the missing columns are read,
+    for the missing layers (the passes, when one of them aggregates across
+    layers, still read every layer). New numbers are kept as they come, every
+    ``cache.every`` layers, so a cancelled pass carries on next time."""
     layers = list(layers)
     keys, collect = tuple(keys), [c for c in collect if c]
-    acc = ps.Accumulator(keys, numeric, text, layer=layer)
+    numeric, text = list(dict.fromkeys(numeric)), list(dict.fromkeys(text))
     if not layers:  # nothing built in the span
+        acc = ps.Accumulator(keys, numeric, text, layer=layer)
         return Result(acc.summary(), shaper.plan(pl.DataFrame()), [], list(unbuilt))
-    plan = shaper.plan(read(layers[0]))
-    total, done = len(layers) * (plan.levels + 1), 0
+    if cancelled is not None and cancelled():
+        return None
+    first = read(layers[0])
+    plan = shaper.plan(first)
+    cached = {}
+    units = [(c, "num") for c in numeric] + [(c, "txt") for c in text]
+    if cache is not None and not collect:
+        stamps = {lay: cache.stamp(lay) for lay in layers}
+        for unit in units:
+            sig = cache.sig(unit[0], unit[1], keys, plan)
+            num, txt, have = cache.cache.load(sig, stamps)
+            cached[unit] = (sig, num, txt, have)
+    else:
+        stamps = {}
+    want = set(layers)
+    todo = [u for u in units if not want <= (cached[u][3] if u in cached else set())]
+    if units and not todo:  # every number kept: no reading at all
+        if cancelled is not None and cancelled():
+            return None
+        if progress is not None:
+            progress(1, 1)
+        return Result(_assemble(keys, numeric, text, cached, {}, layers, layer),
+                      plan, layers, list(unbuilt), schema=dict(_shaped_schema(shaper, first)))
+    need = sorted(set().union(*[want - (cached[u][3] if u in cached else set())
+                                for u in todo])) if todo else layers
+    num_todo = [c for c, k in todo if k == "num"] if units else numeric
+    txt_todo = [c for c, k in todo if k == "txt"] if units else text
+    # The passes are needed when a column read now (or the filters) uses an
+    # aggregate across layers: they read every layer of the span.
+    from . import plotneeds
+    deps = plotneeds.depends_on({*num_todo, *txt_todo, *keys},
+                                derivations=shaper.derivations, filters=shaper.filters)
+    spans = any(plan.col_levels.get(c, 0) > 0 for c in deps) or \
+        plan.col_levels.get(derive.FILTERS, 0) > 0
+    levels = plan.levels if spans else 0
+    total, done = len(layers) * levels + len(need), 0
 
     def step() -> None:
         nonlocal done
@@ -322,25 +367,159 @@ def summarise(read: Callable[[object], pl.DataFrame], layers: Sequence, shaper: 
         if progress is not None:
             progress(done, total)
 
-    for level in range(1, plan.levels + 1):
+    for level in range(1, levels + 1):
         for lay in layers:
             if cancelled is not None and cancelled():
                 return None
-            shaper.probe(level, read(lay))
+            shaper.probe(level, first if lay == layers[0] else read(lay))
             step()
         shaper.settle(level)
-    schema, gathered = None, []
-    for lay in layers:
+    acc = ps.Accumulator(keys, num_todo, txt_todo, layer=layer)
+    schema, gathered, pending = None, [], []
+
+    def flush() -> None:
+        """Keep what has been worked out since the last chunk."""
+        if cache is None or not pending or not stamps:
+            return
+        part = acc.summary()
+        part_num = part.num.filter(pl.col(ps.LAYER).is_in(pending))
+        part_txt = part.txt.filter(pl.col(ps.LAYER).is_in(pending))
+        for c, kind in todo:
+            sig = cached[(c, kind)][0] if (c, kind) in cached else None
+            if sig is None:
+                continue
+            cols = [ps.LAYER, *keys, ps.ROWS]
+            if kind == "num":
+                cols += [ps.col(c, p) for p in ps._NUM_PARTS]
+                cache.cache.save(sig, part_num.select(cols), None,
+                                 {lay: stamps.get(lay) for lay in pending})
+            else:
+                cache.cache.save(sig, part_num.select(cols),
+                                 part_txt.filter(pl.col(ps.COLUMN) == c),
+                                 {lay: stamps.get(lay) for lay in pending})
+        pending.clear()
+
+    for lay in need:
         if cancelled is not None and cancelled():
+            flush()
             return None
-        shaped = shaper.final(read(lay))
+        shaped = shaper.final(first if lay == layers[0] else read(lay))
         if schema is None and shaped.width:
             schema = dict(shaped.schema)
         acc.add(shaped)
+        pending.append(lay)
         if collect:  # (only what a median needs, whole)
             have = [c for c in (*keys, *collect) if c in shaped.columns]
             gathered.append(shaped.select(have))
         step()
+        if cache is not None and len(pending) >= cache.every:
+            flush()
+    flush()
+    if cache is not None and stamps:  # (a chunk per few layers: one, now)
+        for unit in todo:
+            if unit in cached:
+                cache.cache.compact(cached[unit][0], stamps)
     values = pl.concat(gathered, how="diagonal_relaxed") if gathered else None
-    return Result(acc.summary(), plan, layers, list(unbuilt), schema=schema or {},
-                  values=values)
+    fresh = acc.summary()
+    if not cached:
+        summary = fresh
+    else:
+        summary = _assemble(keys, numeric, text, cached,
+                            {"num": fresh.num, "txt": fresh.txt, "layers": need,
+                             "columns": set(num_todo) | set(txt_todo)}, layers, layer)
+    if schema is None:
+        schema = dict(_shaped_schema(shaper, first))
+    return Result(summary, plan, layers, list(unbuilt), schema=schema or {}, values=values)
+
+
+def _shaped_schema(shaper: SpanShaper, first: pl.DataFrame) -> dict:
+    """The shaped rows' columns and types (from no rows of the first layer)."""
+    try:
+        return dict(shaper.final(first.head(0)).schema)
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _assemble(keys, numeric, text, cached: dict, fresh: dict, layers, layer: str) -> ps.Summary:
+    """One ``partsummary.Summary`` of ``layers`` from each column's kept
+    numbers and those just worked out (``fresh``: "num", "txt", the
+    "columns" they hold and the "layers" read)."""
+    keys = list(keys)
+    by = [ps.LAYER, *keys]
+    want = list(layers)
+    new_cols = fresh.get("columns") or set()
+    read_now = list(fresh.get("layers") or [])
+
+    def kept(unit):
+        """A unit's kept numbers for the wanted layers (those of a column
+        worked out again just now: not the kept ones)."""
+        _sig, num, txt, have = cached.get(unit, (None, None, None, set()))
+        again = read_now if unit[0] in new_cols else ()
+        keep = [lay for lay in want if lay in have and lay not in again]
+        num = num.filter(pl.col(ps.LAYER).is_in(keep)) if num is not None else None
+        txt = txt.filter(pl.col(ps.LAYER).is_in(keep)) if txt is not None else None
+        return num, txt
+
+    nums: list[pl.DataFrame] = []    # (layer, keys, rows, a column's parts)
+    txts: list[pl.DataFrame] = []
+    for c in numeric:
+        cols = [*by, ps.ROWS, *[ps.col(c, p) for p in ps._NUM_PARTS]]
+        pieces = []
+        if c in new_cols and fresh.get("num") is not None:
+            pieces.append(fresh["num"].select(cols))
+        num, _t = kept((c, "num"))
+        if num is not None:
+            pieces.append(num.select(cols))
+        if pieces:
+            nums.append(pieces)
+    for c in text:
+        pieces_t, pieces_r = [], []
+        if c in new_cols and fresh.get("txt") is not None:
+            pieces_t.append(fresh["txt"].filter(pl.col(ps.COLUMN) == c))
+            pieces_r.append(fresh["num"].select(*by, ps.ROWS))
+        num, txt = kept((c, "txt"))
+        if txt is not None:
+            pieces_t.append(txt)
+        if num is not None:
+            pieces_r.append(num.select(*by, ps.ROWS))
+        if pieces_t:
+            txts.append(pieces_t)
+        if pieces_r:
+            nums.append(pieces_r)
+    # The keys' types: one for all (a key kept as numbers in one chunk and
+    # as text in another, as text).
+    types: dict = {}
+    for group in (*nums, *txts):
+        for f in group:
+            for k in keys:
+                types.setdefault(k, set()).add(f.schema[k])
+    cast = {ps.LAYER: pl.Int64, **{k: (next(iter(t)) if len(t) == 1 else pl.String)
+                                   for k, t in types.items()}}
+
+    def unify(group):
+        return pl.concat([f.with_columns(pl.col(n).cast(t, strict=False)
+                                         for n, t in cast.items() if n in f.columns)
+                          for f in group], how="vertical_relaxed")
+
+    rows = None
+    for group in nums:
+        frame = unify(group)
+        if rows is None:
+            rows = frame
+            continue
+        extra = [c for c in frame.columns if c not in rows.columns]
+        rows = (rows.join(frame.select(*by, ps.ROWS, *extra), on=by, how="full",
+                          coalesce=True, nulls_equal=True, suffix="\x1fother")
+                .with_columns(pl.coalesce(ps.ROWS, ps.ROWS + "\x1fother").alias(ps.ROWS))
+                .drop(ps.ROWS + "\x1fother"))
+    empty = ps.Accumulator(keys, numeric, text, layer=layer).summary()
+    if rows is None:
+        rows = empty.num.cast({k: t for k, t in cast.items() if k in empty.num.columns})
+    for c in numeric:  # (a column kept nowhere: none of its numbers)
+        for p in ps._NUM_PARTS:
+            if ps.col(c, p) not in rows.columns:
+                rows = rows.with_columns(pl.lit(None, dtype=pl.Float64).alias(ps.col(c, p)))
+    rows = rows.select(*by, ps.ROWS, *[ps.col(c, p) for c in numeric for p in ps._NUM_PARTS])
+    txt = (pl.concat([unify(g) for g in txts], how="vertical_relaxed") if txts
+           else empty.txt.cast({k: t for k, t in cast.items() if k in empty.txt.columns}))
+    return ps.Summary(tuple(keys), tuple(numeric), tuple(text), rows, txt)

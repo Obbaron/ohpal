@@ -33,6 +33,7 @@ def tiles(grid):
     return {t.name.text(): t.value.text() for t in grid.tiles if not t.isHidden()}
 
 wait_ready(lambda: c.open_recent(BUILD)); drain()
+w._set_data_view("rows"); app.processEvents()  # (opens on Parts: this is about the rows)
 dt = w._data_tab
 cols = list(s.result.df.columns)
 MP = next(n for n in cols if "elt" in n and "ool" in n)

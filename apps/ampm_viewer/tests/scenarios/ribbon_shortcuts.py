@@ -26,10 +26,18 @@ def drain():
         time.sleep(0.01)
 loop = QEventLoop(); s.queryReady.connect(lambda *_: loop.quit())
 QTimer.singleShot(240000, loop.quit); c.open_recent(BUILD); loop.exec(); drain()
+w._set_data_view("rows"); app.processEvents()  # (opens on Parts: this is about the rows)
 C, SH, ALT = (Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.ShiftModifier,
               Qt.KeyboardModifier.AltModifier)
 def key(k, mods=Qt.KeyboardModifier.NoModifier, target=None):
     QTest.keyClick(target or w, k, mods); app.processEvents()
+
+# Ctrl+R: Parts and back; each view's ribbon (Parts: no Clusters group).
+key(Qt.Key.Key_R, C)
+assert w._data_tab.view() == "parts"
+assert "Clusters" not in [n for n, _ in w.toolbar.group_rects()]
+key(Qt.Key.Key_R, C)
+assert w._data_tab.view() == "rows"
 
 # The Data ribbon: its groups, named under them, wide enough for their names.
 tb = w.toolbar

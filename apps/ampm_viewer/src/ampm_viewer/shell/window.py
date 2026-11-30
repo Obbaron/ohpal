@@ -25,6 +25,7 @@ from PyQt6.QtWidgets import (
     QMainWindow,
     QProgressBar,
     QSizePolicy,
+    QSpinBox,
     QSplitter,
     QStatusBar,
     QTabBar,
@@ -36,6 +37,7 @@ from PyQt6.QtWidgets import (
 from . import (
     icons,
     macros,
+    parts_view,
     plot_library,
     plotdata,
     plotneeds,
@@ -261,6 +263,11 @@ class MainWindow(QMainWindow):
         # each one is an undo step (and, later, a recordable macro step).
         self._quiet_refresh = False  # True while undo/redo re-shapes the grid
         self.actions = Actions(self, self.controller, self.session, parent=self)
+        self.actions.performed.connect(self._parts_follow_action)
+        self._parts_feed: parts_view.PartsFeed | None = None
+        self._parts_state: dict = {}       # this build's Parts view settings
+        self._parts_view_set = False       # the build's first view chosen
+        self._parts_headers: list = []     # (to rebuild the ribbon's menu)
         self.actions.history.changed.connect(self._sync_history_buttons)
         self._global_btns["undo"].clicked.connect(self._undo)
         self._global_btns["redo"].clicked.connect(self._redo)
@@ -377,6 +384,12 @@ class MainWindow(QMainWindow):
             self._data_tab.columnActivated.connect(self._open_column_panel)
             self._data_tab.columnSelectionChanged.connect(self._on_column_selection)
             self._data_tab.set_renames(self.session.renames)  # for default layout
+            self._parts_feed = parts_view.PartsFeed(self, self._data_tab.parts)
+            self._parts_feed.set_state(self._parts_state)
+            self._data_tab.parts.stateChanged.connect(self._save_parts_view)
+            self._data_tab.parts.statsChanged.connect(self._save_parts_view)
+            self._data_tab.parts.addStatisticRequested.connect(self._add_statistic)
+            self._data_tab.viewChanged.connect(self._on_data_view_changed)
             self._insert_page(1, self._data_tab, "Data", closable=False)
             self.backstage.set_build_loaded(True)  # reveal the DataStore entry
         return self._data_tab
@@ -452,6 +465,13 @@ class MainWindow(QMainWindow):
         if self._data_tab is not None:
             self._data_tab.set_persisted_state(
                 self._pending_grid_state, *self._pending_grid_layout)
+        # The Parts view's settings for this build; its view chosen once the
+        # first rows arrive (Parts when it has parts).
+        self._parts_state = parts_view.load_state(store.cache_dir)
+        self._parts_view_set = False
+        if self._parts_feed is not None:
+            self._parts_feed.forget()
+            self._parts_feed.set_state(self._parts_state)
 
     def _reset_build_state(self) -> None:
         """Drop everything remembered for this build's DataStore — derived and
@@ -467,6 +487,16 @@ class MainWindow(QMainWindow):
         self._pending_plots = None
         if self._grid_cache_dir is not None:
             plot_library.clear_build_plots(self._grid_cache_dir)
+            # The per-part numbers kept from the old layers: gone too.
+            from pathlib import Path
+
+            from . import partcache
+            partcache.PartCache(Path(self._grid_cache_dir) / "parts").clear()
+            parts_view.clear_state(self._grid_cache_dir)
+        self._parts_state = {}
+        self._parts_view_set = False
+        if self._parts_feed is not None:
+            self._parts_feed.forget()
         self.session.derivations = []
         self.session.removed = []
         self.controller.set_filters([])
@@ -528,6 +558,10 @@ class MainWindow(QMainWindow):
         )
         self._grid_counts = (result.shown_rows, result.total_rows)
         self._refresh_grid_panel()
+        view_before = self._data_tab.view()
+        self._choose_data_view()
+        if view_before != self._data_tab.view():
+            changed = True  # (the ribbon is the other view's)
         if not self._quiet_refresh:
             self._select_widget(self._data_tab)
         # A changed column set (new derived column, or a rebuild with a
@@ -549,6 +583,8 @@ class MainWindow(QMainWindow):
                         log=False)
         if self._pending_plots:  # the build's own plots, once it has data
             self._restore_plots()
+        if self._parts_feed is not None:  # (a job only if what it reads changed)
+            self._parts_feed.refresh()
 
     def _on_load_failed(self, message: str) -> None:
         self.backstage.set_loading(False)
@@ -1234,6 +1270,123 @@ class MainWindow(QMainWindow):
             else:
                 self._feed_plot(tab, tab.raw)
 
+    # -- the Data tab's Parts view ---------------------------------------
+    def _parts_ribbon(self, dt) -> dict:
+        """The Data ribbon's Parts view arguments."""
+        if dt is None:
+            return {}
+        store = self.session.store
+        layers = list(store.layers) if store is not None else []
+        pv = dt.parts
+        table = pv.current
+        cols = [(c.header, not pv.is_hidden(c.header))
+                for c in (table.cols if table is not None else []) if c.kind != "key"]
+        self._parts_headers = [h for h, _v in cols]
+        feed = self._parts_feed
+        return {
+            "view": dt.view(),
+            "parts_ok": self.controller.has_part_assignment(),
+            "on_view": self._set_data_view,
+            "parts_columns": cols,
+            "on_parts_column_visibility": pv.set_visible,
+            "on_add_statistic": (self._add_statistic
+                                 if feed is not None and feed.numeric_columns() else None),
+            "span": (min(layers), max(layers)) if layers else None,
+            "parts_range": feed.range if feed is not None else None,
+            "on_parts_range": self._set_parts_range,
+        }
+
+    def _choose_data_view(self) -> None:
+        """Parts or Layers ("rows"): the build's first rows choose (its saved
+        choice, else Parts when it has parts); without parts, Layers."""
+        dt = self._data_tab
+        if dt is None:
+            return
+        ok = self.controller.has_part_assignment()
+        if not self._parts_view_set:
+            self._parts_view_set = True
+            want = self._parts_state.get("view") or ("parts" if ok else "rows")
+            dt.set_view("parts" if want == "parts" and ok else "rows")
+        elif dt.view() == "parts" and not ok:
+            dt.set_view("rows")
+
+    def _set_data_view(self, view: str) -> None:
+        if self._data_tab is None:
+            return
+        if view == "parts" and not self.controller.has_part_assignment():
+            view = "rows"
+        self._data_tab.set_view(view)
+
+    def _toggle_data_view(self) -> None:
+        """Ctrl+R on the Data tab: Parts <-> Layers."""
+        dt = self._data_tab
+        if dt is None or self.stack.currentWidget() is not dt:
+            return
+        self._set_data_view("rows" if dt.view() == "parts" else "parts")
+
+    def _on_data_view_changed(self, view: str) -> None:
+        self._save_parts_view()
+        if self.stack.currentWidget() is self._data_tab:
+            self._sync_toolbar(self.tabbar.currentIndex())
+
+    def _parts_drawn(self) -> None:
+        """A new Parts table: the ribbon's show / hide menu follows its columns."""
+        dt = self._data_tab
+        if dt is None or self.stack.currentWidget() is not dt or dt.view() != "parts":
+            return
+        heads = [c.header for c in dt.parts.current.cols if c.kind != "key"] \
+            if dt.parts.current is not None else []
+        if heads != self._parts_headers:
+            self._sync_toolbar(self.tabbar.currentIndex())
+
+    def _set_parts_range(self, rng) -> None:
+        feed = self._parts_feed
+        if feed is None or rng == feed.range:
+            return
+        feed.range = rng
+        self._save_parts_view()
+        # (the ribbon's From / To show it, however it was set)
+        store = self.session.store
+        lays = list(store.layers) if store is not None else []
+        if lays:
+            lo, hi = rng if rng else (min(lays), max(lays))
+            for name, v in (("PartsFrom", lo), ("PartsTo", hi)):
+                spin = self.toolbar.findChild(QSpinBox, name)
+                if spin is not None and spin.value() != v:
+                    spin.blockSignals(True)
+                    spin.setValue(v)
+                    spin.blockSignals(False)
+        feed.refresh()
+
+    def _add_statistic(self, start: str = "") -> None:
+        feed, dt = self._parts_feed, self._data_tab
+        if feed is None or dt is None:
+            return
+        cols = feed.numeric_columns()
+        if not cols:
+            self.set_status("The Parts view has no numbers yet.")
+            return
+        dlg = parts_view.AddStatisticDialog(cols, start, have=dt.parts.current_stats(),
+                                            parent=self)
+        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.pairs():
+            dt.parts.add_stats(dlg.pairs())
+
+    def _save_parts_view(self) -> None:
+        feed, dt = self._parts_feed, self._data_tab
+        if feed is None or dt is None:
+            return
+        self._parts_state = {**feed.state(), "view": dt.view()}
+        if self._grid_cache_dir is not None:
+            parts_view.save_state(self._grid_cache_dir, self._parts_state)
+
+    def _parts_follow_action(self, op: str, params: dict, _renames: dict) -> None:
+        """A renamed column: its statistics in the Parts view follow."""
+        if op == "rename" and self._data_tab is not None:
+            old, new = params.get("old"), params.get("new")
+            if old and new:
+                self._data_tab.parts.rename_column(old, new)
+                self._save_parts_view()
+
     def _start_rename_column(self) -> None:
         """Toolbar 'Rename column': rename the selected column, or arm
         click-to-rename if nothing is selected (handled by the grid)."""
@@ -1521,8 +1674,10 @@ class MainWindow(QMainWindow):
             return [{1: "file.datastore", 2: "file.library",
                      3: "file.info"}.get(page, "file.start"), "file"]
         if kind == "data":
-            # Recording is a mode the user is in; anything else is the tab.
-            return (["data.macros"] if self.recorder.active else []) + ["data"]
+            # Recording is a mode the user is in; then the view; then the tab.
+            dt = self._data_tab
+            view = ["data.parts"] if dt is not None and dt.view() == "parts" else []
+            return (["data.macros"] if self.recorder.active else []) + view + ["data"]
         keys = []
         plot = self._active_plot
         if plot is not None:
@@ -1738,7 +1893,10 @@ class MainWindow(QMainWindow):
                 folder_macros=[(macros.macro_name(p), p)
                                for p in macros.in_folder()],
                 on_open_macro_folder=self._open_macro_folder,
+                **self._parts_ribbon(dt),
             )
+            if dt is not None and dt.view() == "parts" and self._parts_feed is not None:
+                self._parts_feed.shown()
         else:
             p = self._active_plot
             toolbars.populate_plot(
@@ -2564,6 +2722,7 @@ class MainWindow(QMainWindow):
             "layer_next": lambda: self._step_layer(1),
             "layer_prev": lambda: self._step_layer(-1),
             "rename": lambda: self._press("Rename column"),
+            "parts_rows": self._toggle_data_view,
             "filter": lambda: self._press("Filter"),
             "new_plot": lambda: self._press("New plot"),
             "export": lambda: self._press("Export to Excel"),

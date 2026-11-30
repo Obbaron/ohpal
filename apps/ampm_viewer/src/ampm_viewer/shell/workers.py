@@ -682,8 +682,9 @@ class SummaryWorker(QObject):
     error = pyqtSignal(str)
 
     def __init__(self, store, layers, *, columns, shaper, keys, numeric=(),
-                 text=(), layer: str = "layer", unbuilt=(), collect=()) -> None:
+                 text=(), layer: str = "layer", unbuilt=(), collect=(), cache=None) -> None:
         super().__init__()
+        self._cache = cache   # (a partcache.CacheSpec, or None)
         self._store = store
         self._layers = list(layers)
         self._columns = columns
@@ -709,7 +710,7 @@ class SummaryWorker(QObject):
                 self._read, self._layers, self._shaper, self._keys, self._numeric,
                 self._text, layer=self._layer, collect=self._collect,
                 unbuilt=self._unbuilt, progress=self.progress.emit,
-                cancelled=lambda: self._cancelled)
+                cancelled=lambda: self._cancelled, cache=self._cache)
             self.finished.emit(result)
         except Exception as exc:  # noqa: BLE001 - reported, never raised on the thread
             self.error.emit(f"{type(exc).__name__}: {exc}")

@@ -24,6 +24,7 @@ def drain():
             if not c._queue and c._current is None: return
         time.sleep(0.02)
 wait_ready(lambda: c.open_recent(BUILD)); drain()
+w._set_data_view("rows"); app.processEvents()  # (opens on Parts: this is about the rows)
 cols = list(s.result.df.columns); X, Y = "Demand X", "Demand Y"
 assert X in cols and Y in cols, cols
 MP = next(n for n in cols if "elt" in n and "ool" in n)

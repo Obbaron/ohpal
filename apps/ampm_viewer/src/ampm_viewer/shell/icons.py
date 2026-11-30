@@ -44,7 +44,7 @@ UI = {
     "layer": "layers", "new_plot": "chart--scatter",
     "rename_column": "edit",
     "add_column": "column--insert", "remove_column": "column--delete",
-    "show_hide": "view", "xy_bounds": "crop",
+    "show_hide": "view", "xy_bounds": "crop", "add_stat": "custom/add-stat",
     # load-recipe steps (applied on top of the query)
     "mask": "shape--intersect", "assign_parts": "assembly--cluster",
     "correction": "calibrate",

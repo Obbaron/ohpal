@@ -8,6 +8,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The Parts view.** The Data tab opens on one row per part (when the build
+  has parts), worked out from every row of the build: the part, the columns
+  with one value per part, its rows and first / last layer, and statistics
+  (mean, SD, CoV, min, max, sum, n) of any column. **Add statistic**, or
+  right-click a header to change one. Text that varies within a part shows
+  its most common value and share, tinted. Rows with no part are a row of
+  their own, last. Sort by any column; the first and last **Layer** limit
+  the layers.
+  The **View** box, first on the toolbar, switches between Parts and Layers
+  (the rows of one layer, as before; **Ctrl+R**), with that view's layer
+  boxes under it. The statistics are for reading: formulas, filters and plots
+  use the rows. Remembered per build.
+- **Per-part numbers kept with the build.** What a Parts view or a per-group
+  plot reads is kept in the build's cache, column by column and layer by
+  layer: reopening the build, changing the layers or adding a statistic
+  reads nothing new, a new calculation reads only its column, and a
+  cancelled pass carries on where it stopped. A layer converted again is
+  read again; a rebuild starts afresh.
+
 ### Changed
 
 - **One point per group from every row.** A 2D Scatter with **One point per**

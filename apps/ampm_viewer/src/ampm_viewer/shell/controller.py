@@ -935,6 +935,15 @@ class AppController(QObject):
         thread.start()
 
     def _start_cache(self, store, layers: list[int], force: bool) -> None:
+        # Summary jobs read layer files the build is about to write: stop them
+        # (a plot offers Read again; the Parts view reads once it's done).
+        for job in list(self._summary_jobs):
+            job.cancel()
+        for job in list(self._summary_jobs):  # (each stops after its layer)
+            try:
+                job.thread.wait(10_000)
+            except RuntimeError:  # already gone
+                pass
         thread = QThread(self)
         worker = CacheWorker(store, layers, force=force)
         worker.moveToThread(thread)
@@ -949,6 +958,10 @@ class AppController(QObject):
         self._cache_cancelled = False
         self._window.set_build_cancel(self.cancel_build)
         thread.start()
+
+    def building(self) -> bool:
+        """A DataStore build is running (its layer files are being written)."""
+        return self._thread is not None and isinstance(self._worker, CacheWorker)
 
     def cancel_build(self) -> None:
         """Stop a DataStore build after the layer it is on. The layers already
@@ -1782,7 +1795,8 @@ class AppController(QObject):
         return self._cluster_thread is not None
 
     def start_summary(self, keys, numeric=(), text=(), *, layers=None, on_done,
-                      on_error=None, on_progress=None, filters=None, collect=()):
+                      on_error=None, on_progress=None, filters=None, collect=(),
+                      cache: bool = True):
         """Summarise the rows the grid's shaping and filters keep, per group of
         ``keys`` (display names), one layer at a time on its own thread
         (``workers.SummaryWorker``): ``numeric`` / ``text`` columns as
@@ -1792,7 +1806,8 @@ class AppController(QObject):
         result's ``unbuilt``. ``filters``: these instead of the grid's (a
         plot's own). ``collect``: columns gathered whole (the result's
         ``values``). The shaping is a snapshot: later changes don't reach a
-        running job.
+        running job. ``cache``: numbers kept from an earlier pass are used, and
+        new ones kept (``partcache``; never with ``collect``).
 
         Calls ``on_done(result)`` (a ``spanshape.Result``; None when
         cancelled), ``on_error(message)``, ``on_progress(done, total)``.
@@ -1827,10 +1842,12 @@ class AppController(QObject):
             extra=self.pipeline_columns())
         shaper = SpanShaper(lambda df, st=state: _base_with(df, st), state["derivations"],
                             renames, state["removed"], filters)
+        spec = (self._summary_cache(store, state, filters, span)
+                if cache and not collect else None)
         thread = QThread(self)
         worker = SummaryWorker(store, read, columns=columns, shaper=shaper, keys=keys,
                                numeric=numeric, text=text, layer=layer, unbuilt=unbuilt,
-                               collect=collect)
+                               collect=collect, cache=spec)
         worker.moveToThread(thread)
         job = SummaryJob(thread, worker)
         thread.started.connect(worker.run)
@@ -1857,6 +1874,43 @@ class AppController(QObject):
         self._summary_jobs.add(job)
         thread.start()
         return job
+
+    def _summary_cache(self, store, state: dict, filters: list, span: list):
+        """A ``partcache.CacheSpec`` for a summary job: the build's
+        ``<cache>/parts``, each layer's file stamp, and everything else the
+        numbers depend on (None while the mask is still being made: those
+        rows aren't the masked ones yet)."""
+        from . import partcache
+
+        if self._apply_mask and state["mask"] is None:
+            return None
+        try:
+            root = Path(store.cache_dir) / "parts"
+        except Exception:  # noqa: BLE001 - a store without a cache folder
+            return None
+        cfg = self._config or {}
+        steps = list(getattr(store, "steps", None) or [])
+        stls = [cfg.get("STL")] + [s.config.get("STL") for s in steps]
+        mask = None
+        if state["mask"] is not None:
+            mask = {"key": repr(self._mask_key),
+                    "stl": [partcache.file_stamp(p) if p else None for p in stls]}
+        recipe = {"parts": partcache.parts_fingerprint(store),
+                  "excluded": state["excluded"], "correction": state["correction"],
+                  "mask": mask}
+        context = {"derivations": state["derivations"], "filters": filters,
+                   "renames": state["renames"], "recipe": recipe, "span": span}
+        return partcache.CacheSpec(partcache.PartCache(root),
+                                   lambda lay, st=store: partcache.layer_stamp(st, lay),
+                                   context)
+
+    def clear_part_cache(self) -> None:
+        """Forget the kept per-part numbers of the open build (a rebuild)."""
+        from . import partcache
+
+        store = self.session.store
+        if store is not None:
+            partcache.PartCache(Path(store.cache_dir) / "parts").clear()
 
     def cluster_layers(self) -> list[int]:
         """The layers a cluster run reads: every built one."""

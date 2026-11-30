@@ -37,6 +37,7 @@ def drain():
 
 loop = QEventLoop(); s.queryReady.connect(lambda *_: loop.quit())
 QTimer.singleShot(240000, loop.quit); c.open_recent(BUILD); loop.exec(); drain()
+w._set_data_view("rows"); app.processEvents()  # (the plots alone: no Parts view job)
 pid = c.part_id_display()
 SRC = "MeltVIEW melt pool (mean)"
 MP = s.renames.get(SRC, SRC)
@@ -96,7 +97,8 @@ assert cv.raw.layers == (3, 4, 5, 6)
 print("Mean ± SD per part, CoV over layers 3-6: from every row of those layers")
 
 # --- 2. Cancel, then Read again ----------------------------------------------
-w._open_plot(PlotSpec(kind=SCATTER_2D, x=MP, y="Z", per=pid), ("all", None, None))
+# (a column no plot has read yet: the others' numbers are kept, see partcache)
+w._open_plot(PlotSpec(kind=SCATTER_2D, x=MP, y="Demand Y", per=pid), ("all", None, None))
 t3 = w._active_plot
 assert t3._job is not None and t3._status_button.text() == "Cancel"
 t3._status_button.click(); drain()

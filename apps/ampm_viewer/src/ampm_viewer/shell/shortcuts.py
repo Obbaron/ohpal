@@ -23,6 +23,7 @@ SHORTCUTS: dict[str, tuple[tuple[str, ...], str]] = {
     "prev_tab": (("Ctrl+Shift+Tab", "Ctrl+PgUp"), "Previous tab"),
     "layer_next": (("Alt+Down",), "Next layer (Data tab, layer viewer)"),
     "layer_prev": (("Alt+Up",), "Previous layer (Data tab, layer viewer)"),
+    "parts_rows": (("Ctrl+R",), "Switch the Data tab between Parts and Layers"),
     "rename": (("F2",), "Rename the selected column"),
     "filter": (("Ctrl+F",), "Filter"),
     "new_plot": (("Ctrl+N",), "New plot"),

@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QStackedWidget,
     QTableView,
     QToolButton,
     QVBoxLayout,
@@ -29,6 +30,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .grid_model import DataFrameModel
+from .parts_view import PartsView
 
 
 class _HeaderRenameEdit(QLineEdit):
@@ -154,6 +156,8 @@ class DataTab(QWidget):
     # Emitted when the column selection changes (current column's display name,
     # or "" when nothing is selected) — an open column-info panel follows it.
     columnSelectionChanged = pyqtSignal(str)
+    # Emitted when the view switches between "parts" and "rows".
+    viewChanged = pyqtSignal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -200,7 +204,14 @@ class DataTab(QWidget):
         self._editing_old = ""
         self._renames: dict[str, str] = {}  # original -> display, for defaults
 
-        lay.addWidget(self.table)
+        # Two views of the same columns: the parts (one row per part, from
+        # every row) and the rows of one layer.
+        self.parts = PartsView()
+        self._views = QStackedWidget()
+        self._views.addWidget(self.parts)
+        self._views.addWidget(self.table)
+        self._views.setCurrentWidget(self.table)
+        lay.addWidget(self._views)
 
         self._applying = False      # suppress layoutChanged during programmatic apply
         self._persisted: bytes | None = None  # saved header blob for this build
@@ -216,6 +227,18 @@ class DataTab(QWidget):
         # default (LaserVIEW) starts hidden; one restored or renamed doesn't.
         self._known: set[str] = set()
         self._widths: dict[str, int] = {}  # column -> width, kept by name
+
+    # -- Parts / Layers ("rows") ----------------------------------------------------
+    def view(self) -> str:
+        return "parts" if self._views.currentWidget() is self.parts else "rows"
+
+    def set_view(self, view: str) -> None:
+        want = self.parts if view == "parts" else self.table
+        if self._views.currentWidget() is want:
+            return
+        self._views.setCurrentWidget(want)
+        self._sync_count()
+        self.viewChanged.emit(self.view())
 
     # -- filter chip bar -----------------------------------------------
     def _build_filter_bar(self) -> QFrame:
@@ -250,6 +273,11 @@ class DataTab(QWidget):
         if conditions:
             self._count.setText(f"{shown:,} of {total:,} rows")
         self._filter_bar.setVisible(bool(conditions))
+        self._sync_count()
+
+    def _sync_count(self) -> None:
+        # (the count is the layer's: the Parts view says its own)
+        self._count.setVisible(self.view() == "rows")
 
     def _make_chip(self, index, cond, on_remove, on_edit) -> QFrame:
         chip = QFrame()
@@ -278,6 +306,8 @@ class DataTab(QWidget):
         return self.model.columns
 
     def selected_columns(self) -> list[str]:
+        if self.view() != "rows":  # (the Parts view selects parts, not columns)
+            return []
         sel = self.table.selectionModel()
         if sel is None:
             return []

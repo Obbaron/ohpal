@@ -40,6 +40,7 @@ def wait_cluster(limit=300):
     drain()
 
 wait_ready(lambda: c.open_recent(BUILD)); drain()
+w._set_data_view("rows"); app.processEvents()  # (opens on Parts: this is about the rows)
 dt = w._data_tab
 MP = next(n for n in dt._columns if "elt" in n and "ool" in n)
 

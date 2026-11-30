@@ -25,6 +25,8 @@ import bisect
 from PyQt6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer
 from PyQt6.QtGui import QAction, QActionGroup, QPalette
 from PyQt6.QtWidgets import (
+    QComboBox,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QMenu,
@@ -301,11 +303,6 @@ def _action(
     return act
 
 
-def _muted(text: str) -> QLabel:
-    lab = QLabel(text)
-    return lab
-
-
 def press(toolbar: QToolBar, name: str) -> bool:
     """Press the button called ``name`` (its full name, as in its tooltip) if
     ``toolbar`` shows it and it is enabled; a menu button drops its menu. So
@@ -333,15 +330,15 @@ class _StayOpenMenu(QMenu):
     base class untouched, so the menu opens normally instead of closing at once.
     """
 
-    def showEvent(self, event) -> None:  # noqa: N802 (Qt override)
+    def showEvent(self, event) -> None:
         self._armed = False  # don't intercept the opening click's release
         super().showEvent(event)
 
-    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+    def mouseMoveEvent(self, event) -> None:
         self._armed = True
         super().mouseMoveEvent(event)
 
-    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+    def mouseReleaseEvent(self, event) -> None:
         if getattr(self, "_armed", False):
             action = self.actionAt(event.pos())
             if action is not None and action.isCheckable() and action.isEnabled():
@@ -412,8 +409,18 @@ def populate_data(
     recent_macros: list[tuple[str, str]] | None = None,
     folder_macros: list[tuple[str, str]] | None = None,
     on_open_macro_folder=None,
+    view: str = "rows",
+    parts_ok: bool = False,
+    on_view=None,
+    parts_columns: list[tuple[str, bool]] | None = None,
+    on_parts_column_visibility=None,
+    on_add_statistic=None,
+    span: tuple[int, int] | None = None,
+    parts_range: tuple[int, int] | None = None,
+    on_parts_range=None,
 ) -> None:
     columns = columns or []
+    parts = view == "parts" and parts_ok
 
     _group(toolbar, "View")
     # Panel toggle — show/hide the side panel.
@@ -422,37 +429,155 @@ def populate_data(
     panel.setChecked(sidebar_open)
     if on_toggle_sidebar is not None:
         panel.toggled.connect(on_toggle_sidebar)
+    # View: Parts (one row per part, from every row of the build) or Layers
+    # (the rows of one layer); under it, that view's layers.
+    lower = (_range_controls(span, parts_range, on_parts_range) if parts
+             else _layer_control(layers, current_layer, on_layer_changed))
+    toolbar.addWidget(_view_box(parts, parts_ok, on_view, lower))
 
-    # Layer — which layer the grid shows (grid-only; plots carry their own span).
+    _group(toolbar, "Columns")
+    if parts:
+        # The Parts view's own columns; statistics of the row columns.
+        cols_btn = _menu_button(toolbar, "Show/hide columns", "show_hide", color,
+                                stay_open=True)
+        for name, visible in parts_columns or []:
+            a = cols_btn.menu().addAction(name)
+            a.setCheckable(True)
+            a.setChecked(visible)
+            if on_parts_column_visibility is not None:
+                a.toggled.connect(lambda vis, n=name: on_parts_column_visibility(n, vis))
+        stat = _action(toolbar, "Add statistic", "add_stat", color)
+        if on_add_statistic is not None:
+            stat.triggered.connect(lambda: on_add_statistic())
+        else:
+            stat.setEnabled(False)
+    _rows_columns(toolbar, color, parts=parts, columns=columns, hidden_columns=hidden_columns,
+                  removed_columns=removed_columns, on_column_visibility=on_column_visibility,
+                  on_rename=on_rename, on_add_derive=on_add_derive, on_add_label=on_add_label,
+                  on_add_excel=on_add_excel, on_remove_column=on_remove_column,
+                  on_restore_column=on_restore_column)
+    _rest_of_data(toolbar, color, parts=parts, has_parts=has_parts, part_has_csv=part_has_csv,
+                  on_part_calc=on_part_calc, on_part_import=on_part_import,
+                  on_cluster=on_cluster, on_filter=on_filter,
+                  on_remove_filter=on_remove_filter, on_reset_filter=on_reset_filter,
+                  on_new_plot=on_new_plot, on_plot_library=on_plot_library,
+                  on_export_excel=on_export_excel, recording=recording,
+                  on_macro_record=on_macro_record, on_macro_run=on_macro_run,
+                  recent_macros=recent_macros, folder_macros=folder_macros,
+                  on_open_macro_folder=on_open_macro_folder)
+
+
+def _view_box(parts: bool, parts_ok: bool, on_view, lower: list) -> QWidget:
+    """"View: [Parts / Layers]" over "Layer: [..]" (the Layers view's layer,
+    or the Parts view's first and last), the boxes lined up."""
+    box = QWidget()
+    box.setObjectName("ViewBox")
+    grid = QGridLayout(box)
+    grid.setContentsMargins(2, 0, 2, 0)
+    grid.setHorizontalSpacing(6)
+    grid.setVerticalSpacing(3)
+    combo = QComboBox()
+    combo.setObjectName("ViewChoice")
+    combo.setAccessibleName("View")
+    combo.addItem("Parts", "parts")
+    combo.addItem("Layers", "rows")
+    combo.setItemData(0, "One row per part, from every row of the build",
+                      Qt.ItemDataRole.ToolTipRole)
+    combo.setItemData(1, "The rows of one layer", Qt.ItemDataRole.ToolTipRole)
+    combo.setCurrentIndex(0 if parts else 1)
+    combo.setToolTip(shortcuts.tip("Parts: one row per part, from every row; "
+                                   "Layers: the rows of one layer", "parts_rows"))
+    if not parts_ok:
+        item = combo.model().item(0)
+        if item is not None:
+            item.setEnabled(False)
+            item.setToolTip("No parts: choose a part assignment in File ▸ DataStore, "
+                            "then build")
+    if on_view is not None:
+        combo.activated.connect(lambda i: on_view(combo.itemData(i)))
+    grid.addWidget(QLabel("View:"), 0, 0)
+    grid.addWidget(combo, 0, 1)
+    grid.addWidget(QLabel("Layer:"), 1, 0)
+    row = QHBoxLayout()
+    row.setSpacing(4)
+    for i, w in enumerate(lower):
+        if i:
+            row.addWidget(QLabel("-"))
+        row.addWidget(w)
+    row.addStretch(1)
+    grid.addLayout(row, 1, 1)
+    return box
+
+
+def _layer_control(layers, current_layer, on_layer_changed) -> list:
     layer = LayerSpinBox()
     layer.setObjectName("LayerSpin")
     layer.setToolTip(f"Layer ({shortcuts.native('layer_prev')} / "
                      f"{shortcuts.native('layer_next')})")
-    layer.setFixedWidth(80)
+    layer.setFixedWidth(_spin_width(layer, layers))
     if layers:
         layer.set_layers(layers, current_layer)
     else:
         layer.setEnabled(False)
     if on_layer_changed is not None:
         layer.valueChanged.connect(on_layer_changed)
-    toolbar.addWidget(_muted("Layer"))
-    toolbar.addWidget(layer)
+    return [layer]
 
-    _group(toolbar, "Columns")
-    # Columns — show/hide reflects the grid's current hidden set.
-    cols_btn = _menu_button(
-        toolbar, "Show/hide columns", "show_hide", color,
-        stay_open=True)
-    hidden = hidden_columns or set()
-    for name in columns:
-        a = cols_btn.menu().addAction(name)
-        a.setCheckable(True)
-        a.setChecked(name not in hidden)
-        if on_column_visibility is not None:
-            a.toggled.connect(lambda vis, n=name: on_column_visibility(n, vis))
-    rename = _action(toolbar, "Rename column", "rename_column", color, shortcut="rename")
-    if on_rename is not None:
-        rename.triggered.connect(lambda: on_rename())
+
+def _spin_width(spin: QSpinBox, layers) -> int:
+    """Room for the prefix and the widest layer number, and the arrows."""
+    widest = str(max(layers, default=0) if layers else 0)
+    text = "8" * max(3, len(widest))
+    return spin.fontMetrics().horizontalAdvance(text) + 32
+
+
+def _range_controls(span, parts_range, on_parts_range) -> list:
+    """From / To: the layers the Parts view summarises (the whole build by
+    default)."""
+    first, last = span if span else (0, 0)
+    lo, hi = parts_range if parts_range else (first, last)
+    spins = []
+    for label, value in (("From", lo), ("To", hi)):
+        spin = QSpinBox()
+        spin.setObjectName(f"Parts{label}")
+        spin.setRange(first, last)
+        spin.setValue(value)
+        spin.setFixedWidth(_spin_width(spin, [first, last]))
+        spin.setKeyboardTracking(False)
+        spin.setEnabled(span is not None)
+        spin.setToolTip(f"{'First' if label == 'From' else 'Last'} layer: the Parts "
+                        "view summarises these layers (the whole build by default)")
+        spins.append(spin)
+    frm, to = spins
+
+    def commit() -> None:
+        a, b = sorted((frm.value(), to.value()))
+        if on_parts_range is not None:
+            on_parts_range(None if (a, b) == (first, last) else (a, b))
+    frm.editingFinished.connect(commit)
+    to.editingFinished.connect(commit)
+    return spins
+
+
+def _rows_columns(toolbar, color, *, parts, columns, hidden_columns, removed_columns,
+                  on_column_visibility, on_rename, on_add_derive, on_add_label,
+                  on_add_excel, on_remove_column, on_restore_column) -> None:
+    if not parts:
+        # Columns: show/hide reflects the grid's current hidden set.
+        cols_btn = _menu_button(
+            toolbar, "Show/hide columns", "show_hide", color,
+            stay_open=True)
+        hidden = hidden_columns or set()
+        for name in columns:
+            a = cols_btn.menu().addAction(name)
+            a.setCheckable(True)
+            a.setChecked(name not in hidden)
+            if on_column_visibility is not None:
+                a.toggled.connect(lambda vis, n=name: on_column_visibility(n, vis))
+        rename = _action(toolbar, "Rename column", "rename_column", color,
+                         shortcut="rename")
+        if on_rename is not None:
+            rename.triggered.connect(lambda: on_rename())
     # Add column — a menu of sources. "Derive column" is a row-wise formula over
     # existing columns; "Add from Excel" joins external key/value data.
     add_btn = _menu_button(toolbar, "Add column", "add_column", color)
@@ -477,12 +602,19 @@ def populate_data(
                 act.triggered.connect(lambda _c=False, n=name: on_restore_column(n))
     # Remove acts on the grid's selected column(s); removal differs from hiding
     # (the column leaves the data, not just the view).
-    remove = _action(toolbar, "Remove column", "remove_column", color)
-    if on_remove_column is not None:
-        remove.triggered.connect(lambda: on_remove_column())
+    if not parts:
+        remove = _action(toolbar, "Remove column", "remove_column", color)
+        if on_remove_column is not None:
+            remove.triggered.connect(lambda: on_remove_column())
     # No Deselect button: a click on empty grid or toolbar space (or Esc in
     # the grid) clears the selection.
 
+
+def _rest_of_data(toolbar, color, *, parts, has_parts, part_has_csv, on_part_calc,
+                  on_part_import, on_cluster, on_filter, on_remove_filter, on_reset_filter,
+                  on_new_plot, on_plot_library, on_export_excel, recording,
+                  on_macro_record, on_macro_run, recent_macros, folder_macros,
+                  on_open_macro_folder) -> None:
     # Filters (query-time; on top of the cache). Mask / assign-parts /
     # correction are not here: they're defined with the DataStore in the
     # backstage setup page.
@@ -514,12 +646,14 @@ def populate_data(
 
     # DBSCAN for any purpose: clusters on the position and / or other columns
     # of the rows the filters keep, as a new column (runs in the background).
-    _group(toolbar, "Clusters")
-    clu = _action(toolbar, "DBSCAN clusters", "cluster", color)
-    if on_cluster is not None:
-        clu.triggered.connect(lambda: on_cluster())
-    else:
-        clu.setEnabled(False)
+    # (A Layers view tool: it labels rows.)
+    if not parts:
+        _group(toolbar, "Clusters")
+        clu = _action(toolbar, "DBSCAN clusters", "cluster", color)
+        if on_cluster is not None:
+            clu.triggered.connect(lambda: on_cluster())
+        else:
+            clu.setEnabled(False)
 
     # New plot — dropdown of plot types (icon per type).
     _group(toolbar, "Plots")

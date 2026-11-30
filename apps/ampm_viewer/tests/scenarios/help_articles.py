@@ -64,6 +64,9 @@ def drain():
             if not c._queue and c._current is None: return
         time.sleep(0.02)
 wait_ready(lambda: c.open_recent(BUILD)); drain()
+assert w._help_context() == ["data.parts", "data"]; w._open_help()
+assert hw.current_article() == "parts-view"       # (a build with parts opens on them)
+w._set_data_view("rows")
 assert w._help_context() == ["data"]; w._open_help(); assert hw.current_article() == "data-tab"
 w._toggle_macro_recording(); assert w._help_context() == ["data.macros", "data"]
 w._open_help(); assert hw.current_article() == "macros"
