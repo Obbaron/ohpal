@@ -1910,7 +1910,11 @@ class AppController(QObject):
             need, derivations=state["derivations"], renames=renames,
             available=loaded if loaded is not None else store.columns,
             extra=self.pipeline_columns())
-        shaper = SpanShaper(lambda df, st=state: _base_with(df, st), state["derivations"],
+        # Only the calculations the job's columns and filters are made from
+        # (an import or formula nothing here reads is left out: each one costs
+        # a pass over every row of every layer).
+        calcs = [d for d in state["derivations"] if d.get("name") in need]
+        shaper = SpanShaper(lambda df, st=state: _base_with(df, st), calcs,
                             renames, state["removed"], filters)
         return store, read, unbuilt, state, filters, span, layer, columns, shaper
 

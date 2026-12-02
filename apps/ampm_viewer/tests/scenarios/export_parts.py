@@ -132,6 +132,11 @@ assert full["Distortion"].null_count() == full[pid].null_count(), \
 want = {r[pid]: r["Distortion"] for r in as_dicts(out1)}
 got = dict(full.group_by(pid).agg(pl.col("Distortion").first()).drop_nulls().iter_rows())
 assert got == want
+# A job over every row shapes only what its columns are made from: the imports
+# cost a join per layer, so one that reads neither leaves both out.
+calcs = lambda *cols: [d["name"] for d in c._span_job({*cols, pid}, None, [], None)[-1].derivations]
+assert "alias" in [d["name"] for d in s.derivations] and calcs(MP) == []
+assert calcs(MP, "Distortion") == ["Distortion"], "only the import it reads"
 out2 = TMP / "parts again.xlsx"; dlg_path(out2)
 w._export_excel(); drain()
 again = {r[pid]: r for r in as_dicts(out2)}

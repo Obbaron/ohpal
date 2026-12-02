@@ -519,27 +519,78 @@ def _apply_join(out, d):
     is empty — so a later-deselected key degrades gracefully, like a formula
     that no longer compiles.
     """
+    key = d.get("key")
+    if not key or key not in out.columns or not d.get("map"):
+        return out
+    kv = _join_map(d)
+    if d["name"] != key:
+        joined = _apply_joins(out, key, [kv])
+        if joined is not None:
+            return joined
+    lk = norm_key_expr(key)
+    out = out.with_columns(lk.alias("__join_lk"))
+    out = out.join(kv, left_on="__join_lk", right_on="__join_k", how="left",
+                   maintain_order="left")
+    return out.drop("__join_lk")
+
+
+def _join_map(d):
+    """An import's map as a table: ``__join_k`` (its keys in canonical form)
+    and the column it adds."""
     import polars as pl
 
-    key = d.get("key")
-    mapping = d.get("map") or {}
-    name = d["name"]
-    if not key or key not in out.columns or not mapping:
-        return out
     dtype = pl.Float64 if d.get("dtype") == "f64" else pl.Utf8
     # Stored keys again too: a column imported before the part-name rule was
     # added keeps matching (and two spellings of one key can't double rows).
-    mapping = {norm_key(k): v for k, v in mapping.items()}
-    kv = pl.DataFrame(
-        {
-            "__join_k": pl.Series(list(mapping.keys()), dtype=pl.Utf8),
-            name: pl.Series(list(mapping.values()), dtype=dtype, strict=False),
-        }
-    )
-    lk = norm_key_expr(key)
-    out = out.with_columns(lk.alias("__join_lk"))
-    out = out.join(kv, left_on="__join_lk", right_on="__join_k", how="left")
-    return out.drop("__join_lk")
+    mapping = {norm_key(k): v for k, v in (d.get("map") or {}).items()}
+    return pl.DataFrame({
+        "__join_k": pl.Series(list(mapping.keys()), dtype=pl.Utf8),
+        d["name"]: pl.Series(list(mapping.values()), dtype=dtype, strict=False),
+    })
+
+
+def _apply_joins(out, key: str, maps: list):
+    """Imports keyed on ``key`` (``_join_map`` tables), joined to the rows at
+    once. Each distinct key is put in canonical form once and matched there
+    (a layer has tens of thousands of rows but a few hundred parts at most),
+    then the rows join that small table on the column as it is: the same
+    frame as joining each import on every row's canonical key, several times
+    faster. None when the key column can't be joined on as it is."""
+    import polars as pl
+
+    try:
+        table = out.select(pl.col(key).unique()).with_columns(
+            norm_key_expr(key).alias("__join_lk"))
+        for kv in maps:
+            table = table.join(kv, left_on="__join_lk", right_on="__join_k", how="left")
+        return out.join(table.drop("__join_lk"), on=key, how="left", maintain_order="left")
+    except pl.exceptions.PolarsError:
+        return None
+
+
+def _join_run(out, derivations, start: int) -> tuple[list, int]:
+    """From ``derivations[start]`` (an import): the imports in a row that can
+    join together (``_apply_joins``): the same key column, a new column each
+    (not the key, not one the frame has, not one an earlier import in the run
+    adds). Returns their ``_join_map`` tables (ones with nothing to add left
+    out, as ``_apply_join`` skips them) and the index after the run."""
+    first = derivations[start]
+    key = first.get("key")
+    names: set = set()
+    maps, i = [], start
+    while i < len(derivations):
+        d = derivations[i]
+        name = d.get("name")
+        if (d.get("kind") != "join" or d.get("key") != key or not name
+                or name == key or name in out.columns or name in names):
+            break
+        names.add(name)
+        i += 1
+        try:
+            maps += [_join_map(d)] if d.get("map") else []
+        except Exception:  # noqa: BLE001 - skip a bad import, keep the rest
+            continue
+    return maps, i
 
 
 # Cluster files read so far: path -> (modified time, table). A few at most:
@@ -669,7 +720,19 @@ def apply(df, derivations, renames=None, span=None):
     (``spanshape``).
     """
     out = df
-    for d in derivations or []:
+    derivations = list(derivations or [])
+    i = 0
+    while i < len(derivations):
+        d = derivations[i]
+        i += 1
+        if d.get("kind") == "join" and d.get("key") in out.columns:
+            # Imports in a row keyed on the same column: one join of the rows.
+            maps, end = _join_run(out, derivations, i - 1)
+            if end - i >= 1:   # (two or more)
+                joined = _apply_joins(out, d["key"], maps) if maps else out
+                if joined is not None:
+                    out, i = joined, end
+                    continue
         try:
             kind = d.get("kind", "formula")
             if kind == "label" and span is not None:

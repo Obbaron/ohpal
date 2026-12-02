@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Faster per-part plots, Parts view and exports on builds with imported
+  columns.** A pass over every row now works out only the imported and
+  calculated columns it reads (a Mean ± SD of melt pool skips the build's
+  Excel imports altogether), and imported columns are matched once per part
+  instead of once per row, all of a build's imports in one go. On JR299 a
+  Mean ± SD plot's pass went from 2.2 s to 0.25 s; matching 16 imported
+  columns to a layer went from 0.35 s to 0.02 s. The numbers are the same.
+
 ## [2.5.0] - 2026-11-30
 
 The Parts view: the Data tab opens on one row per part, from every row of
