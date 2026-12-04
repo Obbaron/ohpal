@@ -1,0 +1,353 @@
+"""ohpal.ampm.datahub: builds as DataHUB sees them, from synthetic .DAT and
+output folders written in the formats of JR331's logs and JR299's files."""
+from __future__ import annotations
+
+import csv
+import io
+import json
+import os
+import struct
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+from ohpal.ampm import datahub as dh
+
+GUID = "400cfb96-9105-485e-8047-f08b7588264c"
+START = datetime(2026, 6, 12, 21, 14, 37, tzinfo=timezone.utc)   # 22:14:37 in London (BST)
+
+
+def dhxml(folder: Path, *, serial="1QHY97", start=START, mtt="LNC_JR331_20260612.mtt",
+          layers=10, parts=((0.0, 0.0), (20.0, 0.0), (0.0, 20.0)), name=None,
+          heights=None) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    payload = {"version1": {
+        "build": {
+            "layerHeightsInMicrons": heights or [30 * (i + 1) for i in range(layers)],
+            "material": "Maraging Steel",
+            "mttFileName": mtt,
+            "name": "",
+            "parts": [{"boundingBox": f"{x - 5},{y - 5},0.03,{x + 5},{y + 5},{layers * 0.03}",
+                       "name": str(i + 1)} for i, (x, y) in enumerate(parts)],
+            "startTime": start.strftime("%Y-%m-%dT%H:%M:%S.000Z") if start else None,
+        },
+        "machine": {"model": "RenAM 500S", "name": serial, "serialNumber": serial},
+    }}
+    stamp = (start or START).strftime("%Y.%-m.%-d.%-H.%-M.%-S")
+    path = folder / (name or f"BuildStarted {stamp}.dhxml")
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
+
+
+def dat_build(root: Path, folder="1QHY97/LNC_JR331_20260612.mtt_12_06_2026-22_14_37", *,
+              printed=10, ended=True, first_stamp=None,
+              skip=(), empty=(), **kw) -> Path:
+    d = root / folder
+    dhxml(d, **kw)
+    if first_stamp is None:   # 9 s after the start, in local time (as the machine names them)
+        first_stamp = (kw.get("start") or START).astimezone().replace(tzinfo=None) + timedelta(seconds=9)
+    (d / "powder").mkdir(exist_ok=True)
+    (d / "powder" / "00001_Powder.jpg").write_bytes(b"x")
+    for n in range(1, printed + 1):
+        if n in skip:
+            continue
+        t = first_stamp + timedelta(seconds=20 * (n - 1))
+        f = d / f"AMPM_{n}_L4_100K_{t:%Y-%m-%d_%H-%M-%S}.dat"
+        f.write_bytes(b"" if n in empty else b"d" * 100)
+    if ended:
+        (d / "BuildEnded 2026.6.13.2.29.39.dhxml").write_text("{}")
+        (d / "terminated.txt").write_text("")
+    return d
+
+
+def status_log(folder: Path, layers, *, finished=False, when="2026-06-29T11:29:07.6428368+01:00",
+               skipped=()):
+    lines = [f"628       \t{when}\t{GUID}\tLayer: 0       \t[Processed       ]\tBuildStarted    \t<D:\\AMPM\\x>"]
+    for n in layers:
+        state = "*** SKIPPED *** " if n in skipped else "Processed       "
+        lines.append(f"Layer: {n:<8}\t[{state}]\t{n:05d}           \t<D:\\AMPM\\x\\powder>")
+        lines.append(f"Layer: {n:<8}\t[{state}]\tAMPM_{n}_L4       \t<D:\\AMPM\\x>")
+    if finished:
+        lines.append(f"Layer: {max(layers)}     \t[Processed       ]\tBuildEnded      \t<D:\\AMPM\\x>")
+    (folder / dh.STATUS_LOG).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def tokens_log(folder: Path, *, start="2026-06-29T10:46:46.0728826+01:00",
+               last="2026-06-29T11:29:07.6442053+01:00", finished=True):
+    lines = [f"0         \t{start}\t{GUID}\t{'*' * 64}",
+             f"1         \t{start}\t{GUID}\tFrom <D:\\AMPM\\1QHY97\\LNC_JR331>",
+             f"2         \t{last}\t{GUID}\tFound <D:\\AMPM\\x\\AMPM_1_L4.dat>"]
+    if finished:
+        lines += [f"3         \t{last}\t{GUID}\tFinished"]
+    (folder / "BuildTokens_20260629-104646.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def packets(folder: Path, layers, empty=()):
+    p = folder / "[3] Export Packets"
+    p.mkdir(parents=True, exist_ok=True)
+    for n in layers:
+        (p / f"Packet data for layer {n}, laser 4.txt").write_text("" if n in empty else "x\ty\n")
+    return p
+
+
+def output(root: Path, build_dir: Path, name="JR331_20260612_LNC") -> Path:
+    o = root / name
+    o.mkdir(parents=True)
+    src = next(f for f in build_dir.iterdir() if dh.is_build_started(f.name))
+    (o / src.name).write_bytes(src.read_bytes())
+    return o
+
+
+def one(inp, out, **kw):
+    builds = dh.scan(inp, out, **kw)
+    assert len(builds) == 1, builds
+    return builds[0]
+
+
+NOW = datetime(2026, 6, 29, 10, 30, tzinfo=timezone.utc)   # 11:30 BST
+
+
+# ---------------------------------------------------------------- the file
+def test_reads_the_build_started_file(tmp_path):
+    info = dh.read_build_started(dhxml(tmp_path, layers=434, mtt="JR299_OHP_Ti-Sterling.mtt"))
+    assert info.serial == "1QHY97" and info.start == START and info.parts == 3
+    assert info.layers == 434 and info.spacing_mm == 0.03 and info.height_mm == pytest.approx(13.02)
+    assert not info.uneven and info.job == "JR299" and info.name == "OHP_Ti-Sterling"
+    assert info.identity == ("1QHY97", "2026-06-12T21:14:37+00:00")
+    uneven = dh.read_build_started(dhxml(tmp_path / "u", heights=[30, 60, 100, 130]))
+    assert uneven.uneven and uneven.spacing_mm == 0.03
+    # No startTime: the file name's time stamp.
+    named = dh.read_build_started(dhxml(tmp_path / "n", start=None,
+                                        name="BuildStarted_2025.12.2.13.37.55.dhxml"))
+    assert named.start == datetime(2025, 12, 2, 13, 37, 55, tzinfo=timezone.utc)
+    bad = tmp_path / "BuildStarted x.dhxml"
+    bad.write_text("not json")
+    with pytest.raises(ValueError):
+        dh.read_build_started(bad)
+
+
+@pytest.mark.parametrize("mtt, folder, want", [
+    ("LNC_JR331_20260612.mtt", "", "JR331_20260612_LNC"),
+    ("JR299_OHP_Ti-Sterling.mtt", "", "JR299_20260612_OHP_Ti-Sterling"),
+    ("JR324_Ti0.5Cu_OHP.mtt", "", "JR324_20260612_Ti0.5Cu_OHP"),
+    ("JR331_20250101_wrong_date.mtt", "", "JR331_20260612_wrong_date"),   # always startTime
+    ("OHP_test.mtt", "", "20260612_OHP_test"),
+    ("", "Some build folder", "20260612_Some build folder"),
+    ("jr12_a:b?.mtt", "", "JR12_20260612_a_b_"),
+])
+def test_output_name(tmp_path, mtt, folder, want):
+    info = dh.read_build_started(dhxml(tmp_path, mtt=mtt))
+    assert dh.output_name(info, folder) == want
+
+
+def test_a_date_in_the_name_uses_local_time(tmp_path):
+    # 23:30 UTC on the 12th is 00:30 on the 13th in London (BST).
+    late = datetime(2026, 6, 12, 23, 30, tzinfo=timezone.utc)
+    info = dh.read_build_started(dhxml(tmp_path, start=late))
+    assert dh.file_prefix(info) == "JR331_" + late.astimezone().strftime("%Y%m%d")
+
+
+def test_finds_one_file_per_build_folder(tmp_path):
+    dat_build(tmp_path, "1QHY97/a")
+    dat_build(tmp_path, "1QJ059/deep/b", start=START + timedelta(days=1),
+              name="BuildStarted_2026.6.13.21.14.37.dhxml")
+    # A BuildStarted inside a build folder's subfolder isn't another build.
+    dhxml(tmp_path / "1QHY97/a/powder", start=START + timedelta(days=2))
+    found = dh.find_build_files(tmp_path)
+    assert [f.parent.name for f in found] == ["a", "b"]
+
+
+# ---------------------------------------------------------------- statuses
+def test_printing(tmp_path):
+    dat_build(tmp_path / "in", printed=4, ended=False)
+    b = one(tmp_path / "in", tmp_path / "out", now=NOW)
+    assert (b.status, b.done, b.total) == ("Printing", 4, 10)
+
+
+def test_not_set_up_and_ready(tmp_path):
+    d = dat_build(tmp_path / "in")
+    b = one(tmp_path / "in", tmp_path / "out", now=NOW)
+    assert (b.status, b.total) == ("Not set up", 10)
+    assert b.proposed_output_name() == "JR331_20260612_LNC"
+    o = dh.create_output_folder(b, tmp_path / "out", b.proposed_output_name())
+    assert (o / next(d.glob("BuildStarted*")).name).is_file()
+    with pytest.raises(FileExistsError):
+        dh.create_output_folder(b, tmp_path / "out", b.proposed_output_name())
+    b = one(tmp_path / "in", tmp_path / "out", now=NOW)
+    assert b.status == "Ready for DataHUB" and b.output_dir == o
+
+
+def test_exporting_with_rate(tmp_path):
+    d = dat_build(tmp_path / "in", printed=10)
+    o = output(tmp_path / "out", d)
+    status_log(o, range(1, 5), when="2026-06-29T11:29:00+01:00")
+    tokens_log(o, start="2026-06-29T11:26:00+01:00", last="2026-06-29T11:29:00+01:00",
+               finished=False)
+    packets(o, range(1, 5))
+    now = datetime(2026, 6, 29, 10, 30, tzinfo=timezone.utc)   # 4 min after it started
+    b = one(tmp_path / "in", tmp_path / "out", now=now)
+    assert (b.status, b.done, b.total) == ("Exporting", 4, 10)
+    assert b.rate == pytest.approx(1.0) and b.eta == timedelta(minutes=6)
+    assert b.export.source.startswith("D:\\AMPM")
+
+
+def test_stalled_and_why(tmp_path):
+    d = dat_build(tmp_path / "in", printed=10, empty=(5,))
+    o = output(tmp_path / "out", d)
+    status_log(o, range(1, 5), when="2026-06-29T09:00:00+01:00")
+    tokens_log(o, last="2026-06-29T09:00:00+01:00", finished=False)
+    os.utime(o / dh.STATUS_LOG, (time.time() - 3 * 3600,) * 2)
+    os.utime(next(o.glob("BuildTokens_*")), (time.time() - 3 * 3600,) * 2)
+    b = one(tmp_path / "in", tmp_path / "out", now=datetime.now(timezone.utc))
+    assert b.status == "Stalled" and b.done == 4
+    assert b.stall_note.startswith("Stopped after layer 4") and "Layer 5's file is empty" in b.stall_note
+    b = dh.refresh(b, stall_minutes=10 ** 6, now=datetime.now(timezone.utc))
+    assert b.status == "Exporting", "a longer limit: still exporting"
+
+
+def test_exported_incomplete_and_old_exports(tmp_path):
+    d = dat_build(tmp_path / "in", printed=10)
+    o = output(tmp_path / "out", d)
+    status_log(o, range(1, 11), finished=True, skipped=(7,))
+    tokens_log(o)
+    packets(o, [n for n in range(1, 11) if n != 7], empty=(9,))
+    b = one(tmp_path / "in", tmp_path / "out", now=NOW)
+    assert b.status == "Incomplete" and b.missing == [7, 9], "an empty packet is missing too"
+    packets(o, [7, 9])
+    assert one(tmp_path / "in", tmp_path / "out", now=NOW).status == "Exported"
+    # Exported before the app: no logs, packets only.
+    for f in list(o.glob("BuildTokens*")):
+        f.unlink()
+    assert one(tmp_path / "in", tmp_path / "out", now=NOW).status == "Exported"
+    (o / "[3] Export Packets" / "Packet data for layer 10, laser 4.txt").unlink()
+    b = one(tmp_path / "in", tmp_path / "out", now=NOW)
+    assert b.status == "Incomplete" and b.missing == [10]
+
+
+def test_only_in_the_output_root(tmp_path):
+    d = dat_build(tmp_path / "gone", printed=10)
+    o = output(tmp_path / "out", d)
+    packets(o, range(1, 11))
+    b = one(tmp_path / "in", tmp_path / "out", now=NOW)
+    assert b.input_dir is None and b.output_dir == o
+    assert (b.status, b.done, b.total) == ("Exported", 10, 10)
+
+
+def test_matched_by_identity_not_by_name(tmp_path):
+    d = dat_build(tmp_path / "in")
+    o = output(tmp_path / "out", d, name="renamed by hand")
+    packets(o, range(1, 11))
+    b = one(tmp_path / "in", tmp_path / "out", now=NOW)
+    assert b.output_dir == o and b.status == "Exported"
+
+
+def test_badges(tmp_path):
+    inp = tmp_path / "in"
+    dat_build(inp, "a", printed=6, ended=True)                        # stopped early
+    dat_build(inp, "b", start=START + timedelta(days=1),
+              first_stamp=datetime(2026, 6, 14, 9, 0))  # noqa: DTZ001               # 11 h off
+    dat_build(inp, "c", start=START + timedelta(days=2))
+    dat_build(inp, "c copy", start=START + timedelta(days=2))         # the same build twice
+    dat_build(inp, "d", start=START + timedelta(days=3), heights=[30, 60, 100])
+    builds = {b.input_dir.name: b for b in dh.scan(inp, tmp_path / "out", now=NOW)}
+    assert len(builds) == 4
+    assert builds["a"].badges == ["Stopped at layer 6 of 10"]
+    assert builds["b"].badges[0].startswith("BuildStarted may belong to another build")
+    assert builds["c"].badges == ["The same build is in 2 build data folders"]
+    assert "Layer heights aren't evenly spaced" in builds["d"].badges
+    assert [b.input_dir.name for b in dh.scan(inp, tmp_path / "out", now=NOW)] == ["d", "c", "b", "a"]
+
+
+def test_datastore_and_quantam_files_seen(tmp_path):
+    d = dat_build(tmp_path / "in")
+    o = output(tmp_path / "out", d)
+    p = packets(o, range(1, 11))
+    (p / ".cache").mkdir()
+    (p / ".cache" / "layer=00001.parquet").write_bytes(b"x")
+    stl(o / "x_fullplate_s.stl")
+    stl(o / "x_fullplate.stl")
+    b = one(tmp_path / "in", tmp_path / "out", now=NOW)
+    assert b.export.datastore and b.export.stl.name == "x_fullplate.stl"
+
+
+def test_format_layers():
+    assert dh.format_layers([112, 113, 140, 141, 142, 143, 144]) == "112, 113, 140-144"
+    assert dh.format_layers(list(range(1, 40, 2)), limit=3) == "1, 3, 5 and 17 more"
+
+
+# ---------------------------------------------------------------- QuantAM
+PARENT = ["Sr. No.", "Source Index", "Layer Thickness", "X Position", "Y Position", "Layers Count"]
+
+
+def quantam_csv(path: Path, centres, thickness="0.03"):
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\n")
+    w.writerow(["#", "Renishaw", "Material", "Development"])
+    w.writerow(["", "Version", "0.6.1"])
+    w.writerow([])
+    w.writerow(["#", "Tab - -1", "Parent Parts"])
+    w.writerow(["#", *PARENT])
+    w.writerow(["ID.", *[f"[T0C{i}]" for i in range(len(PARENT))]])
+    for i, (x, y) in enumerate(centres, 1):
+        w.writerow(["", str(i), f"Part({i})", thickness, str(x), str(y), "333"])
+    w.writerow([])
+    path.write_text(buf.getvalue(), encoding="utf-8")
+    return path
+
+
+def stl(path: Path, triangles=2):
+    path.write_bytes(b"\0" * 80 + struct.pack("<I", triangles) + b"\0" * 50 * triangles)
+    return path
+
+
+def test_parts_csv_check(tmp_path):
+    info = dh.read_build_started(dhxml(tmp_path / "b"))
+    good = dh.check_parts_csv(quantam_csv(tmp_path / "good.csv",
+                                          [(0.01, 0.0), (20.0, -0.01), (0.0, 20.0)]), info)
+    assert good.ok and (good.passed, good.total) == (3, 3)
+    shifted = dh.check_parts_csv(quantam_csv(tmp_path / "s.csv",
+                                             [(4.0, 0.0), (24.0, 0.0), (4.0, 20.0)]), info)
+    assert not shifted.ok and shifted.passed == 0
+    assert shifted.problems == ("3 parts more than 0.5 mm from their box",)
+    short = dh.check_parts_csv(quantam_csv(tmp_path / "m.csv", [(0, 0), (20, 0)]), info)
+    assert short.problems == ("2 parts in the CSV, 3 in the build", "1 part box with no part")
+    out = dh.check_parts_csv(quantam_csv(tmp_path / "o.csv", [(0, 0), (20, 0), (90, 90)]), info)
+    assert "1 part outside every part box" in out.problems
+    thick = dh.check_parts_csv(quantam_csv(tmp_path / "t.csv", [(0, 0), (20, 0), (0, 20)],
+                                           thickness="0.04"), info)
+    assert thick.problems == ("layer thickness 0.04 mm, build 0.03 mm",) and thick.passed == 3
+    junk = tmp_path / "junk.csv"
+    junk.write_text("#,Renishaw,Material,Development\nnothing\n")
+    assert not dh.check_parts_csv(junk, info).ok
+
+
+def test_classify_files(tmp_path):
+    assert dh.classify_file(quantam_csv(tmp_path / "p.csv", [(0, 0)])) == ("csv", "")
+    (tmp_path / "other.csv").write_text("a,b\n1,2\n")
+    assert dh.classify_file(tmp_path / "other.csv") == (None, "other.csv isn't a QuantAM parts CSV")
+    assert dh.classify_file(stl(tmp_path / "JR331.stl")) == ("stl", "")
+    assert dh.classify_file(stl(tmp_path / "JR331_s.stl")) == ("supports", "")
+    (tmp_path / "ascii.stl").write_text("solid x\n facet normal 0 0 1\n")
+    assert dh.classify_file(tmp_path / "ascii.stl") == ("stl", "")
+    (tmp_path / "bad.stl").write_text("nope")
+    assert dh.classify_file(tmp_path / "bad.stl")[0] is None
+    assert dh.classify_file(tmp_path / "x.txt")[0] is None
+
+
+def test_place_quantam_files(tmp_path):
+    d = dat_build(tmp_path / "in")
+    o = output(tmp_path / "out", d)
+    info = dh.read_build_started(next(o.glob("BuildStarted*")))
+    old = quantam_csv(o / "old_parts.csv", [(0, 0)])
+    seen = []
+    dest = dh.place_quantam_file(quantam_csv(tmp_path / "new.csv", [(0, 0), (20, 0), (0, 20)]),
+                                 o, info, "csv", progress=lambda a, t: seen.append((a, t)), chunk=64)
+    assert dest.name == "JR331_20260612_parts.csv" and not old.exists()
+    assert seen and seen[-1][0] == seen[-1][1]
+    src = stl(tmp_path / "plate_s.stl")
+    assert dh.place_quantam_file(src, o, info, "supports").name == "JR331_20260612_fullplate_s.stl"
+    assert src.exists(), "a copy: the original stays"
+    dh.place_quantam_file(stl(tmp_path / "plate.stl"), o, info, "stl")
+    assert sorted(p.name for p in o.glob("*.stl")) == ["JR331_20260612_fullplate.stl"]
+    assert not list(o.glob("*.part"))

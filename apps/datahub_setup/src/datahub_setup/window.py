@@ -1,0 +1,593 @@
+"""The main window: the build list and the selected build, and everything the
+app does (scans, Create, the QuantAM files, opening DataHUB and the viewer)."""
+from __future__ import annotations
+
+import copy
+from datetime import datetime
+from pathlib import Path
+
+from ohpal.ampm import datahub as dh
+from PyQt6.QtCore import (
+    QItemSelectionModel,
+    QObject,
+    QProcess,
+    QRunnable,
+    Qt,
+    QThreadPool,
+    QTimer,
+    QUrl,
+    pyqtSignal,
+)
+from PyQt6.QtGui import QDesktopServices
+from PyQt6.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
+    QComboBox,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QMessageBox,
+    QSplitter,
+    QStatusBar,
+    QTableView,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from . import settings as settings_mod
+from . import theme
+from .model import (
+    CSV,
+    DATASTORE,
+    JOB,
+    NAME,
+    PACKETS,
+    STARTED,
+    STATUS,
+    STL,
+    BuildsModel,
+    JobDelegate,
+    PacketsDelegate,
+    PillDelegate,
+    SortProxy,
+    TickDelegate,
+)
+from .panel import DetailPanel, _muted
+from .popup import PathsPopup
+from .settings_dialog import SettingsDialog
+
+FULL_SCAN_MS = 60_000      # every build, every minute
+QUICK_MS = 5_000           # exporting builds' logs, every few seconds
+ACTIVE = ("Exporting", "Stalled")
+
+
+class _Signals(QObject):
+    done = pyqtSignal(object)
+    failed = pyqtSignal(str)
+    progress = pyqtSignal(int, int)
+
+
+class Job(QRunnable):
+    """``fn(progress)`` on the thread pool; its result through ``signals.done``."""
+
+    def __init__(self, fn) -> None:
+        super().__init__()
+        self.fn = fn
+        self.signals = _Signals()
+
+    def run(self) -> None:
+        try:
+            result = self.fn(self.signals.progress.emit)
+        except Exception as exc:  # noqa: BLE001 - shown, not raised on the pool
+            self.signals.failed.emit(str(exc))
+        else:
+            self.signals.done.emit(result)
+
+
+class BuildTable(QTableView):
+    """The list; QuantAM files can be dropped on a row."""
+
+    dropped_on = pyqtSignal(int, list)   # source row, files
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setAcceptDrops(True)
+        self.viewport().setAcceptDrops(True)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.DropOnly)
+
+    def dragEnterEvent(self, e) -> None:
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dragMoveEvent(self, e) -> None:
+        if e.mimeData().hasUrls() and self.indexAt(e.position().toPoint()).isValid():
+            e.acceptProposedAction()
+        else:
+            e.ignore()
+
+    def dropEvent(self, e) -> None:
+        idx = self.indexAt(e.position().toPoint())
+        files = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
+        if idx.isValid() and files:
+            self.dropped_on.emit(self.model().mapToSource(idx).row(), files)
+            e.acceptProposedAction()
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, settings: settings_mod.Settings | None = None, *, threaded: bool = True,
+                 auto: bool = True) -> None:
+        super().__init__()
+        self.settings = settings or settings_mod.load()
+        self.threaded = threaded
+        self.pool = QThreadPool.globalInstance()
+        self._jobs: set[Job] = set()
+        self._scanning = False
+        self._rescan_again = False
+        self.selected_key = None
+        self.free: int | None = None
+        self.popup = PathsPopup(self)
+        self.popup.generator.connect(lambda: self._launch("generator", "DataHUB Generator"))
+        self._popup_status = None
+        # Questions the user answers (the tests answer them instead).
+        self.ask = self._ask
+        self.setWindowTitle("OHPAL DataHUB Setup")
+        self.resize(1460, 880)
+        self._build_ui()
+        self.full = QTimer(self, interval=FULL_SCAN_MS, timeout=self.rescan)
+        self.quick = QTimer(self, interval=QUICK_MS, timeout=self.refresh_active)
+        if auto:
+            self.full.start()
+            self.quick.start()
+            QTimer.singleShot(0, self.rescan)
+
+    # -- layout ----------------------------------------------------------------
+    def _build_ui(self) -> None:
+        central = QWidget()
+        lay = QVBoxLayout(central)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        bar = QFrame()
+        bar.setObjectName("TopBar")
+        h = QHBoxLayout(bar)
+        h.setContentsMargins(14, 10, 14, 10)
+        h.setSpacing(10)
+        name = QLabel("OHPAL DataHUB Setup")
+        name.setObjectName("AppName")
+        h.addWidget(name)
+        h.addSpacing(18)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Search job or name")
+        self.search.addAction(theme.icon("search", theme.C["muted"]), QLineEdit.ActionPosition.LeadingPosition)
+        self.search.setFixedWidth(240)
+        self.search.textChanged.connect(lambda t: self.proxy.set_filter(text=t))
+        h.addWidget(self.search)
+        self.machine = QComboBox()
+        self.machine.currentTextChanged.connect(
+            lambda t: self.proxy.set_filter(machine="" if t == "All machines" else t))
+        h.addWidget(self.machine)
+        h.addStretch(1)
+        self.checked = _muted("", wrap=False)
+        h.addWidget(self.checked)
+        refresh = QToolButton()
+        refresh.setText("⟳  Refresh")
+        refresh.clicked.connect(self.rescan)
+        h.addWidget(refresh)
+        sett = QToolButton()
+        sett.setIcon(theme.icon("settings"))
+        sett.setText(" Settings")
+        sett.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        sett.clicked.connect(self.open_settings)
+        h.addWidget(sett)
+        lay.addWidget(bar)
+
+        self.model = BuildsModel(self.settings, self)
+        self.proxy = SortProxy(self)
+        self.proxy.setSourceModel(self.model)
+        self.table = BuildTable()
+        self.table.setModel(self.proxy)
+        self.table.verticalHeader().hide()
+        self.table.setShowGrid(False)
+        self.table.setWordWrap(False)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.verticalHeader().setDefaultSectionSize(38)
+        self.table.setItemDelegateForColumn(JOB, JobDelegate(self.table))
+        self.table.setItemDelegateForColumn(STATUS, PillDelegate(self.table))
+        self.table.setItemDelegateForColumn(PACKETS, PacketsDelegate(self.table))
+        ticks = TickDelegate(self.table)
+        for c in (CSV, STL, DATASTORE):
+            self.table.setItemDelegateForColumn(c, ticks)
+        head = self.table.horizontalHeader()
+        for c, w in enumerate([84, 140, 150, 80, 150, 104, 84, 46, 84]):
+            self.table.setColumnWidth(c, w)
+        head.setSectionResizeMode(NAME, QHeaderView.ResizeMode.Stretch)
+        head.setSortIndicator(STARTED, Qt.SortOrder.DescendingOrder)
+        self.table.setSortingEnabled(True)
+        self.table.selectionModel().selectionChanged.connect(self._selection_changed)
+        self.table.dropped_on.connect(self._dropped_on_row)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.ActionsContextMenu)
+        from PyQt6.QtGui import QAction
+        paths = QAction("DataHUB paths…", self.table)
+        paths.triggered.connect(self.show_paths)
+        self.table.addAction(paths)
+
+        self.panel = DetailPanel(self.settings)
+        self.panel.create.connect(self.create_folder)
+        self.panel.paths.connect(self.show_paths)
+        self.panel.generator.connect(lambda: self._launch("generator", "DataHUB Generator"))
+        self.panel.monitor.connect(lambda: self._launch("monitor", "DataHUB Monitor"))
+        self.panel.viewer.connect(self.open_viewer)
+        self.panel.open_folder.connect(self.open_folder)
+        self.panel.open_log.connect(self.open_log)
+        self.panel.browse.connect(self.browse_files)
+        self.panel.dropped.connect(lambda files: self.add_files(self.current(), files))
+
+        split = QSplitter()
+        split.addWidget(self.table)
+        split.addWidget(self.panel)
+        split.setSizes([930, 530])
+        lay.addWidget(split, 1)
+        self.setCentralWidget(central)
+        sb = QStatusBar()
+        self.counts = QLabel("")
+        sb.addWidget(self.counts)
+        self.free_label = _muted("", wrap=False)
+        sb.addPermanentWidget(self.free_label)
+        self.setStatusBar(sb)
+        self._fill_machines()
+
+    def _fill_machines(self) -> None:
+        current = self.machine.currentText()
+        self.machine.blockSignals(True)
+        self.machine.clear()
+        names = sorted({self.settings.machine(b.info.serial) for b in self.model.builds}
+                       | set(self.settings.machines.values()))
+        self.machine.addItems(["All machines", *names])
+        self.machine.setCurrentText(current or "All machines")
+        self.machine.blockSignals(False)
+
+    # -- scanning --------------------------------------------------------------
+    def _run(self, fn, on_done, on_progress=None, on_failed=None) -> None:
+        if not self.threaded:
+            try:
+                result = fn(on_progress or (lambda *_: None))
+            except Exception as exc:  # noqa: BLE001
+                (on_failed or self._failed)(str(exc))
+            else:
+                on_done(result)
+            return
+        job = Job(fn)
+        self._jobs.add(job)
+        job.signals.done.connect(on_done)
+        job.signals.failed.connect(on_failed or self._failed)
+        if on_progress is not None:
+            job.signals.progress.connect(on_progress)
+        job.signals.done.connect(lambda _r, j=job: self._jobs.discard(j))
+        job.signals.failed.connect(lambda _m, j=job: self._jobs.discard(j))
+        self.pool.start(job)
+
+    def _failed(self, message: str) -> None:
+        self._scanning = False
+        self.statusBar().showMessage(f"Couldn't read the folders: {message}", 15000)
+
+    def rescan(self) -> None:
+        """Every build under both roots (in the background)."""
+        if self._scanning:
+            self._rescan_again = True
+            return
+        self._scanning = True
+        s = self.settings
+
+        def work(_progress):
+            free = dh.free_space(s.output_root)
+            builds = dh.scan(s.input_root, s.output_root, stall_minutes=s.stall_minutes)
+            for b in builds:
+                if b.status == "Stalled":
+                    dh.refresh(b, stall_minutes=s.stall_minutes, free_bytes=free)
+            return builds, free
+
+        self._run(work, self._scanned)
+
+    def _scanned(self, result) -> None:
+        builds, free = result
+        self._scanning = False
+        self.free = free
+        self._apply(builds)
+        self.checked.setText("Checked " + datetime.now().astimezone().strftime("%H:%M"))
+        if self._rescan_again:
+            self._rescan_again = False
+            self.rescan()
+
+    def refresh_active(self) -> None:
+        """The exporting builds' logs (a few seconds apart)."""
+        active = [b for b in self.model.builds if b.status in ACTIVE]
+        if not active or self._scanning:
+            return
+        s = self.settings
+
+        def work(_progress):
+            return [dh.refresh(copy.copy(b), stall_minutes=s.stall_minutes, free_bytes=self.free)
+                    for b in active]
+
+        self._run(work, self._refreshed)
+
+    def _refreshed(self, builds) -> None:
+        by_key = {b.key: b for b in self.model.builds}
+        for b in builds:
+            old = by_key.get(b.key)
+            if old is not None:
+                self._notify(old, b)
+                self.model.replace(b)
+        self._after_change()
+
+    def _apply(self, builds: list[dh.Build]) -> None:
+        old = {b.key: b for b in self.model.builds}
+        for b in builds:
+            if b.key in old:
+                self._notify(old[b.key], b)
+        self.model.set_builds(builds)
+        self._fill_machines()
+        self._after_change()
+
+    def _after_change(self) -> None:
+        self._reselect()
+        b = self.current()
+        self.panel.show_build(b)
+        if self.popup.isVisible():
+            pb = self.build_for(self.popup.key)
+            if pb is not None and pb.status == "Exporting" and self._popup_status != "Exporting":
+                self.popup.close()
+        builds = self.model.builds
+        counts = [f"{len(builds)} builds"]
+        for status in ("Printing", "Exporting", "Stalled", "Incomplete"):
+            n = sum(1 for x in builds if x.status == status)
+            if n:
+                counts.append(f"{n} {status.lower()}")
+        self.counts.setText("  ·  ".join(counts))
+        if self.free is not None:
+            drive = Path(self.settings.output_root).drive or self.settings.output_root
+            self.free_label.setText(f"{drive} {self.free / 1e9:,.0f} GB free  ")
+
+    def _notify(self, old: dh.Build, new: dh.Build) -> None:
+        name = new.job or new.name
+        msg = None
+        if old.status == "Printing" and new.status != "Printing":
+            msg = f"{name} finished printing"
+        elif old.status in ACTIVE and new.status == "Exported":
+            msg = f"{name} export finished"
+        elif old.status in ACTIVE and new.status == "Incomplete":
+            msg = f"{name} export finished with missing layers"
+        elif old.status == "Exporting" and new.status == "Stalled":
+            msg = f"{name} export has stalled"
+        if msg:
+            self.statusBar().showMessage(msg, 30000)
+            QApplication.alert(self)
+
+    # -- selection -------------------------------------------------------------
+    def build_for(self, key) -> dh.Build | None:
+        return next((b for b in self.model.builds if b.key == key), None)
+
+    def current(self) -> dh.Build | None:
+        return self.build_for(self.selected_key)
+
+    def _selection_changed(self, *_a) -> None:
+        rows = self.table.selectionModel().selectedRows()
+        if rows:
+            b = self.model.builds[self.proxy.mapToSource(rows[0]).row()]
+            self._set_selected(b.key)
+            self.panel.show_build(b)
+
+    def _set_selected(self, key) -> None:
+        if key != self.selected_key:
+            self.panel.refusal.pop(self.selected_key, None)   # a message lasts while it's selected
+        self.selected_key = key
+
+    def select(self, key) -> None:
+        self._set_selected(key)
+        self._reselect()
+        self.panel.show_build(self.current())
+
+    def _reselect(self) -> None:
+        for i, b in enumerate(self.model.builds):
+            if b.key == self.selected_key:
+                idx = self.proxy.mapFromSource(self.model.index(i, 0))
+                if idx.isValid():
+                    self.table.selectionModel().blockSignals(True)
+                    self.table.selectionModel().select(
+                        idx, QItemSelectionModel.SelectionFlag.ClearAndSelect
+                        | QItemSelectionModel.SelectionFlag.Rows)
+                    self.table.selectionModel().blockSignals(False)
+                    self.table.viewport().update()
+                return
+        if self.selected_key is None and self.proxy.rowCount():
+            first = self.model.builds[self.proxy.mapToSource(self.proxy.index(0, 0)).row()]
+            self.selected_key = first.key
+            self._reselect()
+
+    def _rerun(self, b: dh.Build) -> dh.Build:
+        """Re-read one build now (after the app changed its folder)."""
+        nb = dh.refresh(copy.copy(b), stall_minutes=self.settings.stall_minutes, free_bytes=self.free)
+        self.model.replace(nb)
+        self._after_change()
+        return nb
+
+    # -- actions ---------------------------------------------------------------
+    def create_folder(self, name: str) -> None:
+        b = self.current()
+        if b is None:
+            return
+        root = Path(self.settings.output_root)
+        try:
+            folder = dh.create_output_folder(b, root, name)
+        except FileExistsError:
+            QMessageBox.warning(self, "Output folder",
+                                f"There's already a folder called {dh.safe_name(name)} in {root}.")
+            return
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Output folder", f"The folder couldn't be made: {exc}")
+            return
+        b = copy.copy(b)
+        b.output_dir = folder
+        b = self._rerun(b)
+        if b.status != "Printing":
+            self.show_paths()
+
+    def show_paths(self) -> None:
+        b = self.current()
+        if b is None or b.output_dir is None or b.status == "Printing":
+            return
+        self._popup_status = b.status
+        self.popup.set_build(b)
+        self.popup.show()
+        self.popup.raise_()
+
+    def open_folder(self) -> None:
+        b = self.current()
+        if b is not None and b.output_dir is not None:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(b.output_dir)))
+
+    def open_log(self) -> None:
+        b = self.current()
+        if b is None or b.output_dir is None:
+            return
+        logs = sorted(b.output_dir.rglob("BuildTokens_*.log")) or sorted(b.output_dir.rglob(dh.STATUS_LOG))
+        if logs:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(logs[-1])))
+
+    def open_viewer(self) -> None:
+        b = self.current()
+        if b is not None and b.output_dir is not None:
+            self._launch("viewer", "AMPM Viewer", [str(b.output_dir)])
+
+    def _launch(self, which: str, label: str, args: list[str] | None = None) -> None:
+        program = getattr(self.settings, which)
+        if not program or not Path(program).exists():
+            QMessageBox.information(self, label, f"Set where {label} is installed in Settings.")
+            self.open_settings()
+            return
+        ok = QProcess.startDetached(program, args or [])
+        if isinstance(ok, tuple):
+            ok = ok[0]
+        if not ok:
+            QMessageBox.warning(self, label, f"{label} didn't start ({program}).")
+
+    def open_settings(self) -> None:
+        dlg = SettingsDialog(self.settings, self)
+        if not dlg.exec():
+            return
+        new = dlg.value()
+        try:
+            settings_mod.save(new)
+        except OSError as exc:
+            QMessageBox.warning(self, "Settings", f"The settings couldn't be saved: {exc}")
+            return
+        self.settings.__dict__.update(new.__dict__)
+        self.rescan()
+
+    # -- QuantAM files -----------------------------------------------------------
+    def browse_files(self) -> None:
+        files, _ = QFileDialog.getOpenFileNames(self, "QuantAM files", "",
+                                                "Parts CSV or STL (*.csv *.stl);;All files (*)")
+        if files:
+            self.add_files(self.current(), files)
+
+    def _dropped_on_row(self, row: int, files: list) -> None:
+        b = self.model.builds[row]
+        self.select(b.key)
+        self.add_files(b, files)
+
+    def _ask(self, title: str, text: str, yes: str) -> bool:
+        box = QMessageBox(QMessageBox.Icon.Question, title, text, parent=self)
+        ok = box.addButton(yes, QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        return box.clickedButton() is ok
+
+    def add_files(self, b: dh.Build | None, files: list) -> None:
+        """QuantAM files dropped or browsed for: sorted by content, checked
+        against the build, copied in under the build's names."""
+        if b is None:
+            return
+        if b.output_dir is None:
+            self.panel.refusal[b.key] = ("Create the output folder first", "")
+            self.panel.show_build(self.current())
+            return
+        self.panel.refusal.pop(b.key, None)
+        chosen: dict[str, Path] = {}
+        refused: list[str] = []
+        for f in files:
+            kind, why = dh.classify_file(f)
+            if kind is None:
+                refused.append(why)
+            else:
+                chosen[kind] = Path(f)
+        if "stl" in chosen:
+            chosen.pop("supports", None)        # both STLs at once: the parts one
+        e = b.export
+        if "csv" in chosen:
+            src = chosen["csv"]
+            chk = dh.check_parts_csv(src, b.info)
+            if not chk.ok:
+                self.panel.refusal[b.key] = ("Parts CSV mismatch", f"{src.name}: " + "; ".join(chk.problems))
+            elif e is not None and e.parts_csv is not None and not self.ask(
+                    "Replace the parts CSV?", f"{b.output_dir.name} already has {e.parts_csv.name}.", "Replace"):
+                pass
+            else:
+                try:
+                    dh.place_quantam_file(src, b.output_dir, b.info, "csv")
+                except OSError as exc:
+                    self.panel.refusal[b.key] = ("The parts CSV couldn't be copied", str(exc))
+        stl_kind = "stl" if "stl" in chosen else "supports" if "supports" in chosen else None
+        if stl_kind is not None:
+            src = chosen[stl_kind]
+            if stl_kind == "supports" and not self.ask(
+                    "Use the supports STL?",
+                    f"{src.name} looks like QuantAM's supports export (it ends _s). "
+                    "AMPM Viewer's masking normally uses the parts STL.", "Use it") or e is not None and e.stl is not None and not self.ask(
+                    "Replace the STL?", f"{b.output_dir.name} already has {e.stl.name}.", "Replace"):
+                stl_kind = None
+            if stl_kind is not None:
+                self._copy_stl(b, src, stl_kind)
+        if refused and b.key not in self.panel.refusal:
+            self.panel.refusal[b.key] = ("Not added", "; ".join(refused))
+        self._rerun(b)
+
+    def _copy_stl(self, b: dh.Build, src: Path, kind: str) -> None:
+        key, out, info = b.key, b.output_dir, b.info
+
+        def work(progress):
+            return dh.place_quantam_file(src, out, info, kind, progress=progress)
+
+        def on_progress(done, total):
+            self.panel.copying[key] = (done, total)
+            if self.selected_key == key and (done == total or done % (16 << 20) < (4 << 20)):
+                self.panel.show_build(self.current())
+
+        def finished(_dest):
+            self.panel.copying.pop(key, None)
+            nb = self.build_for(key)
+            if nb is not None:
+                self._rerun(nb)
+
+        def failed(message):
+            self.panel.copying.pop(key, None)
+            self.panel.refusal[key] = ("The STL couldn't be copied", message)
+            nb = self.build_for(key)
+            if nb is not None:
+                self._rerun(nb)
+
+        self.panel.copying[key] = (0, max(src.stat().st_size, 1))
+        self._run(work, finished, on_progress, failed)
+
+    def closeEvent(self, e) -> None:
+        self.full.stop()
+        self.quick.stop()
+        self.popup.close()
+        self.pool.waitForDone(5000)
+        super().closeEvent(e)

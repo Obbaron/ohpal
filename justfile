@@ -73,6 +73,17 @@ release-prep version:
 release-publish version:
     uv run --no-sync python {{app_dir}}/release.py publish {{version}}
 
+# OHPAL DataHUB Setup (apps/datahub_setup): run it, test it, build its .exe
+# (a one-off tool: no installer or release)
+run-datahub:
+    uv run --no-sync datahub-setup
+
+test-datahub:
+    uv --directory apps/datahub_setup run --no-sync python -m pytest
+
+build-datahub:
+    uv --directory apps/datahub_setup run pyinstaller --noconfirm app.spec
+
 # clean then build
 rebuild: clean build
 

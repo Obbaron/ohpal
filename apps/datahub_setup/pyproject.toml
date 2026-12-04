@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "datahub-setup"
+dynamic = ["version"]
+description = "OHPAL DataHUB Setup: build status and the file work around Renishaw DataHUB"
+requires-python = ">=3.11"
+authors = [
+    {name = "Oliver H. Page", email = "oliverhpage@gmail.com"},
+]
+license = {text = "All rights reserved"}
+dependencies = [
+    "ohpal-ampm",
+    "PyQt6>=6.5,<7",
+]
+
+[dependency-groups]
+dev = ["pyinstaller>=6.21,<7", "pytest>=8,<10"]
+
+[project.gui-scripts]
+datahub-setup = "datahub_setup:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "datahub_setup.__version__"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+datahub_setup = ["assets/icons/*.svg", "assets/icons/LICENSE"]
+
+[tool.uv.sources]
+ohpal-ampm = { workspace = true }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

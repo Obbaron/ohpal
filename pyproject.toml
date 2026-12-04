@@ -1,5 +1,6 @@
 [tool.uv.workspace]
 members = [
   "apps/ampm_viewer",
+  "apps/datahub_setup",
   "packages/*"
 ]
