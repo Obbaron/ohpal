@@ -46,9 +46,10 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from . import chrome, launch, theme
+from . import chrome, launch, theme, uistate
 from . import settings as settings_mod
 from .model import (
+    COLS,
     CSV,
     DATASTORE,
     JOB,
@@ -129,6 +130,7 @@ DEFAULT_SIZE = QSize(1460, 880)
 FILL = 0.95    # a window restored from maximised: at most this much of the screen
 PANEL = 530    # the selected build's panel, when there's room; never below PANEL_MIN
 PANEL_MIN = 400
+LIST_MIN = 480   # the list's least width when the panel takes the room it needs
 
 
 def opening(free: QRect, minimum: QSize, default: QSize = DEFAULT_SIZE) -> tuple[QSize, bool]:
@@ -162,6 +164,7 @@ class NameFill(QObject):
         super().__init__(table)
         self._table = table
         self._column = column
+        self.fill_on_show = True        # False: widths restored from last time
         table.horizontalHeader().setSectionResizeMode(column, QHeaderView.ResizeMode.Interactive)
         table.viewport().installEventFilter(self)
 
@@ -170,6 +173,8 @@ class NameFill(QObject):
             head = self._table.horizontalHeader()
             old, new = event.oldSize().width(), event.size().width()
             if old <= 0:     # first shown: fill what the other columns leave
+                if not self.fill_on_show:
+                    return False
                 others = sum(head.sectionSize(c) for c in range(head.count()) if c != self._column)
                 width = new - others
             else:
@@ -189,6 +194,8 @@ class MainWindow(QMainWindow):
         self._scanning = False
         self._rescan_again = False
         self.selected_key = None
+        self._saved_machine = ""          # the machine filter from last time
+        self._panel_user = False         # the panel's width was dragged: keep it
         self.free: int | None = None
         self.popup = PathsPopup(self)
         self.popup.generator.connect(lambda: self._launch("generator", "DataHUB Generator"))
@@ -208,6 +215,7 @@ class MainWindow(QMainWindow):
         self.setContentsMargins(1, 1, 1, 1)   # room for the 1 px window border
         self.resize(DEFAULT_SIZE)
         self._build_ui()
+        self._restore_list_state()
         self._grips = chrome.ResizeGrips(self)
         self.start_maximized = False
         self.full = QTimer(self, interval=FULL_SCAN_MS, timeout=self.rescan)
@@ -325,7 +333,9 @@ class MainWindow(QMainWindow):
         # the panel keeps its width.
         split.setStretchFactor(0, 1)
         split.setStretchFactor(1, 0)
+        split.splitterMoved.connect(self._panel_dragged)
         self.split = split
+        self.panel.shown.connect(self._give_panel_room)
         lay.addWidget(split, 1)
         self.setCentralWidget(central)
         sb = QStatusBar()
@@ -344,8 +354,15 @@ class MainWindow(QMainWindow):
         names = sorted({self.settings.machine(b.info.serial) for b in self.model.builds}
                        | set(self.settings.machines.values()))
         self.machine.addItems(["All machines", *names])
-        self.machine.setCurrentText(current or "All machines")
+        wanted = self._saved_machine or current or "All machines"
+        if wanted not in names:
+            wanted = "All machines"        # (last time's may not be scanned yet)
+        elif wanted == self._saved_machine:
+            self._saved_machine = ""
+        self.machine.setCurrentText(wanted)
         self.machine.blockSignals(False)
+        self.proxy.set_filter(machine="" if self.machine.currentText() == "All machines"
+                              else self.machine.currentText())
 
     # -- scanning --------------------------------------------------------------
     def _run(self, fn, on_done, on_progress=None, on_failed=None) -> None:
@@ -500,6 +517,8 @@ class MainWindow(QMainWindow):
                     self.table.selectionModel().blockSignals(False)
                     self.table.viewport().update()
                 return
+        if self.selected_key is not None and self.build_for(self.selected_key) is None:
+            self.selected_key = None        # (remembered from last time, gone since)
         if self.selected_key is None and self.proxy.rowCount():
             first = self.model.builds[self.proxy.mapToSource(self.proxy.index(0, 0)).row()]
             self.selected_key = first.key
@@ -718,12 +737,115 @@ class MainWindow(QMainWindow):
         self.split.setSizes([width - panel, panel])
 
     def show_placed(self) -> None:
-        """Show it, placed to fit the screen (maximised when it can't)."""
+        """Show it as it was when last closed (its size and place, maximised
+        or not); the first time, or when that no longer fits a screen (a
+        laptop after a desktop monitor), placed to fit the screen it opens on
+        (maximised when it can't)."""
+        s = uistate.store()
+        geo = uistate.get_bytes(s, "window/geometry")
+        size = s.value("window/size")
+        if (geo is not None and isinstance(size, QSize) and self.restoreGeometry(geo)
+                and self._fits_a_screen(size)):
+            maximized = bool(self.windowState() & Qt.WindowState.WindowMaximized)
+            screen = QGuiApplication.screenAt(self.geometry().center()) or QGuiApplication.primaryScreen()
+            width = screen.availableGeometry().width() if maximized else self.width()
+            self.split.setSizes([width - panel_width(width), panel_width(width)])
+            self._use_saved_panel(s, width)
+            self.show()
+            self._give_panel_room()
+            return
+        self.setWindowState(Qt.WindowState.WindowNoState)
         self.place_on_screen()
+        width = sum(self.split.sizes())
+        self._use_saved_panel(s, width)
         if self.start_maximized:
             self.showMaximized()
         else:
             self.show()
+        self._give_panel_room()
+
+    def _fits_a_screen(self, size: QSize) -> bool:
+        """The restored window is on a screen, and its size as saved (Qt
+        squeezes a restored window onto the screen, but not below its least
+        size) fits there, maximised or not."""
+        screen = QGuiApplication.screenAt(self.geometry().center())
+        if screen is None:
+            return False
+        free = screen.availableGeometry().size()
+        least = self.minimumSizeHint().expandedTo(self.minimumSize())
+        return (size.width() <= free.width() and size.height() <= free.height()
+                and least.width() <= free.width() and least.height() <= free.height())
+
+    def _use_saved_panel(self, s, width: int) -> None:
+        """The panel's width as you last dragged it (None saved: automatic)."""
+        try:
+            saved = int(s.value("panel/width") or 0)
+        except (TypeError, ValueError):
+            saved = 0
+        if saved > 0 and width > 0:
+            panel = max(120, min(saved, width - 120))
+            self.split.setSizes([width - panel, panel])
+            self._panel_user = True
+
+    # -- the panel's width -------------------------------------------------------
+    def _panel_dragged(self, *_a) -> None:
+        self._panel_user = True
+
+    def _give_panel_room(self) -> None:
+        """The panel takes the width its build needs, so it doesn't scroll
+        sideways, before the list takes the rest (down to LIST_MIN). It only
+        grows, and not once you've dragged it: then it scrolls."""
+        if self._panel_user:
+            return
+        sizes = self.split.sizes()
+        total = sum(sizes)
+        if total <= 0:
+            return
+        need = self.panel.needed_width()
+        if sizes[1] >= need:
+            return
+        panel = min(need, max(sizes[1], total - LIST_MIN))
+        if panel > sizes[1]:
+            self.split.setSizes([total - panel, panel])
+
+    # -- remembered UI -------------------------------------------------------------
+    def _restore_list_state(self) -> None:
+        """The list as you left it: column widths, sort, machine filter and
+        the selected build (see uistate)."""
+        s = uistate.store()
+        head = self.table.horizontalHeader()
+        saved = uistate.get_bytes(s, "list/header")
+        if saved is not None and head.restoreState(saved):
+            self._name_fill.fill_on_show = False
+        chain = []
+        for item in uistate.get_json(s, "list/sort", []) or []:
+            try:
+                col, order = int(item[0]), Qt.SortOrder(int(item[1]))
+            except (TypeError, ValueError, IndexError):
+                continue
+            if 0 <= col < len(COLS) and col not in [c for c, _ in chain]:
+                chain.append((col, order))
+        if chain:
+            self.proxy.chain = chain[:5]
+            head.setSortIndicator(*chain[0])
+            self.proxy.sort(*chain[0])
+        self._saved_machine = str(s.value("list/machine", "") or "")
+        key = uistate.get_json(s, "list/selected")
+        if isinstance(key, list) and len(key) == 2:
+            self.selected_key = tuple(key)
+
+    def save_ui(self) -> None:
+        """Remember how the window is, for next time (see uistate)."""
+        s = uistate.store()
+        s.setValue("window/geometry", self.saveGeometry())
+        s.setValue("window/size", self.normalGeometry().size()
+                   if self.isMaximized() or self.isFullScreen() else self.size())
+        s.setValue("list/header", self.table.horizontalHeader().saveState())
+        uistate.set_json(s, "list/sort", [[c, o.value] for c, o in self.proxy.chain])
+        s.setValue("list/machine", self.machine.currentText())
+        uistate.set_json(s, "list/selected", list(self.selected_key) if self.selected_key else None)
+        s.setValue("panel/width", self.split.sizes()[1] if self._panel_user else "")
+        s.sync()
 
     def paintEvent(self, event) -> None:
         """A 1 px border, as the native frame had (none when maximised)."""
@@ -739,6 +861,8 @@ class MainWindow(QMainWindow):
         super().resizeEvent(event)
         if getattr(self, "_grips", None) is not None:
             self._grips.place()
+        if getattr(self, "split", None) is not None:
+            QTimer.singleShot(0, self._give_panel_room)   # once the splitter has its new width
 
     def changeEvent(self, event) -> None:
         super().changeEvent(event)
@@ -759,6 +883,7 @@ class MainWindow(QMainWindow):
         return super().event(event)
 
     def closeEvent(self, e) -> None:
+        self.save_ui()
         self.full.stop()
         self.quick.stop()
         self.popup.close()

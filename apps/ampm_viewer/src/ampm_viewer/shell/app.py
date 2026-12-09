@@ -101,11 +101,12 @@ def main() -> None:
     crash.install(log_bus)
 
     try:
+        from . import placement
         from .window import MainWindow
 
         window = MainWindow(log_bus=log_bus)
         window.setWindowIcon(_app_icon())
-        window.show()
+        placement.show_placed(window)  # as last closed, or fitted to the screen
     except Exception:  # noqa: BLE001 - no window: report it, then stop
         crash.startup_failed(*sys.exc_info())
         sys.exit(1)

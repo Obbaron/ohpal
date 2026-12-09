@@ -4,7 +4,7 @@ files, notifications and settings."""
 from __future__ import annotations
 
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import tree
 from datahub_setup import settings as sm
@@ -462,7 +462,7 @@ def test_export_without_build_started(win, roots, qapp):
     assert b.badges[0].startswith("The output folder has no BuildStarted file")
     card = next(c for c in w.panel.widget().findChildren(QFrame, "Step") if c.property("step_state") == "warn")
     name = card.findChild(QLabel, "OutputName")
-    assert name.toolTip() == str(o)
+    assert name.path == str(o) and name.toolTip().startswith(str(o))
     copy_b, open_b = push(w, "CopyBuildStarted"), push(w, "OpenFolder")
     assert "No BuildStarted file in it" not in texts(w), "the badge says it already"
     assert not [x for x in w.panel.widget().findChildren(QPushButton) if x.objectName() == "OpenViewer"], \
@@ -476,7 +476,7 @@ def test_export_without_build_started(win, roots, qapp):
     push(w, "OpenViewer")                                   # now offered
     assert not [x for x in w.panel.widget().findChildren(QPushButton) if x.objectName() == "CopyBuildStarted"]
     name, open_b = w.panel.widget().findChild(QLabel, "OutputName"), push(w, "OpenFolder")
-    assert name.toolTip() == str(o)
+    assert name.path == str(o) and name.toolTip().startswith(str(o))
     assert open_b.mapTo(w.panel.widget(), open_b.rect().topLeft()).y() > \
         name.mapTo(w.panel.widget(), name.rect().topLeft()).y(), "Open folder on its own line"
 
@@ -621,3 +621,118 @@ def test_opens_to_fit_the_screen(win):
     assert not w.start_maximized and w.size() == DEFAULT_SIZE
     assert w.geometry().center() == QRect(0, 0, 1920, 1032).center() or \
         (w.geometry().center() - QRect(0, 0, 1920, 1032).center()).manhattanLength() <= 2
+
+
+def test_remembers_the_ui(win, roots, monkeypatch):
+    """Closed and opened again, it's as you left it: its size and place, the
+    column widths, the sort, the machine filter, the selected build and the
+    panel's width (once you've dragged it)."""
+    from datahub_setup.window import MainWindow
+    from PyQt6.QtCore import QRect
+
+    w = win
+    head = w.table.horizontalHeader()
+    head.resizeSection(MACHINE, 151)
+    head.resizeSection(STATUS, 117)
+    w.table.sortByColumn(MACHINE, Qt.SortOrder.DescendingOrder)
+    w.table.sortByColumn(JOB, Qt.SortOrder.AscendingOrder)
+    w.machine.setCurrentText("MAIN")
+    w.select(key(w, "JR348"))
+    w.setGeometry(QRect(40, 30, 760, 700))
+    w.split.setSizes([300, 460])
+    w._panel_dragged()
+    chain, panel = list(w.proxy.chain), w.split.sizes()[1]
+    shown = rows(w)
+    w.close()
+
+    monkeypatch.setattr(MainWindow, "_fits_a_screen", lambda self, size: True)   # the test screen is small
+    inp, out = roots
+    w2 = MainWindow(sm.Settings(input_root=str(inp), output_root=str(out)), threaded=False, auto=False)
+    w2.rescan()
+    w2.show_placed()
+    try:
+        h2 = w2.table.horizontalHeader()
+        assert (h2.sectionSize(MACHINE), h2.sectionSize(STATUS)) == (151, 117)
+        assert w2.proxy.chain[:2] == chain[:2] and h2.sortIndicatorSection() == JOB
+        assert w2.machine.currentText() == "MAIN" and rows(w2) == shown
+        assert w2.current().job == "JR348"
+        assert w2.size() == w.size() and w2.y() == w.y()   # (x: Qt keeps it on the small test screen)
+        assert w2.split.sizes()[1] == panel and w2._panel_user
+    finally:
+        w2.close()
+
+
+def test_a_remembered_window_too_big_for_the_screen_is_fitted(win, roots):
+    """Saved on a desktop monitor, opened on a laptop: placed to fit instead."""
+    from datahub_setup.window import MainWindow
+    from PyQt6.QtCore import QRect, QSize
+
+    win.setGeometry(QRect(0, 0, 2400, 1300))
+    win.close()
+    inp, out = roots
+    w = MainWindow(sm.Settings(input_root=str(inp), output_root=str(out)), threaded=False, auto=False)
+    w.rescan()
+    w.show_placed()
+    try:
+        assert w.start_maximized, "the test screen is smaller than the window can be: maximised"
+        assert w.size() != QSize(2400, 1300)
+    finally:
+        w.close()
+
+
+def test_the_panel_takes_the_room_it_needs(win):
+    """The panel widens to fit its build rather than scroll sideways, the
+    list giving way down to LIST_MIN; once dragged, it's left alone."""
+    from datahub_setup.window import LIST_MIN
+
+    w = win
+    w.resize(1400, 760)
+    w.split.setSizes([1100, 300])
+    w._panel_user = False
+    w.select(key(w, "JR350"))
+    QGuiApplication.processEvents()
+    need = w.panel.needed_width()
+    assert need > 300
+    assert w.split.sizes()[1] >= need, (w.split.sizes(), need)
+    assert w.panel.horizontalScrollBar().maximum() == 0, "no sideways scrolling"
+
+    total = sum(w.split.sizes())
+    w.split.setSizes([LIST_MIN - 100, total - LIST_MIN + 100])
+    assert w.split.sizes()[0] < LIST_MIN, "a drag can still squeeze the list"
+    w.split.setSizes([total - 250, 250])
+    w._panel_dragged()
+    w.select(key(w, "JR349"))
+    assert w.split.sizes()[1] == 250, "dragged: kept (it scrolls)"
+
+
+def test_output_folder_shows_its_path(win):
+    """The output folder's full path, which wraps at its separators instead of
+    holding the panel wide; copying it copies the path itself."""
+    from datahub_setup.panel import BREAK, PathLabel
+    from PyQt6.QtWidgets import QApplication
+
+    long = Path("D:/PROCESSED_DATA_ONLY/MACHINE_OUTPUT_2026/JR353_Long_Build_Name_From_QuantAM")
+    lab = PathLabel(long)
+    assert lab.minimumSizeHint().width() < 260, lab.minimumSizeHint()
+    assert lab.text().replace(BREAK, "").endswith(f"<b>{long.name}</b>")
+    lab.copy()
+    assert QApplication.clipboard().text() == str(long)
+    win_path = PureWindowsPath(r"D:\PROCESSED_DATA_ONLY\MACHINE_OUTPUT_2026\JR353_Long_Build_Name")
+    lab = PathLabel(win_path)
+    assert lab.minimumSizeHint().width() < 260, "a Windows path wraps at its backslashes too"
+    lab.copy()
+    assert QApplication.clipboard().text() == str(win_path)
+
+    w = win
+    w.select(key(w, "JR349"))
+    name = w.panel.widget().findChild(QLabel, "OutputName")
+    b = w.current()
+    assert name.path == str(b.output_dir)
+    assert str(b.output_dir.parent) in name.text().replace(BREAK, "")
+
+
+def test_tooltips_wait(qapp):
+    from datahub_setup import theme
+    from PyQt6.QtWidgets import QStyle
+
+    assert qapp.style().styleHint(QStyle.StyleHint.SH_ToolTip_WakeUpDelay) == theme.TOOLTIP_DELAY_MS > 700

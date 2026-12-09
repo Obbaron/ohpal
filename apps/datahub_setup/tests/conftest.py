@@ -18,6 +18,12 @@ def qapp():
     return app
 
 
+@pytest.fixture(autouse=True)
+def own_ui_state(tmp_path, monkeypatch):
+    """Every test its own remembered UI (never the user's ui.ini)."""
+    monkeypatch.setenv("DATAHUB_SETUP_UI", str(tmp_path / "ui.ini"))
+
+
 @pytest.fixture
 def roots(tmp_path, monkeypatch):
     import tree

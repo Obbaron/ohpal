@@ -3,16 +3,21 @@ folder, DataHUB export, QuantAM files, AMPM Viewer). The panel shows; the
 window acts on its signals."""
 from __future__ import annotations
 
+import html
 from datetime import datetime, timezone
+from pathlib import Path
 
 from ohpal.ampm.datahub import Build, format_layers
 from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtGui import QKeySequence
 from PyQt6.QtWidgets import (
+    QApplication,
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMenu,
     QProgressBar,
     QPushButton,
     QScrollArea,
@@ -135,6 +140,49 @@ def _when(t: datetime | None) -> str:
     return t.astimezone().strftime("%d %b %H:%M") if t else ""
 
 
+BREAK = "\u200b"      # zero-width space: where a long path may wrap
+
+
+def breakable(text: str) -> str:
+    """``text`` with places it may wrap after each separator (a QLabel only
+    wraps at spaces and the like, so a Windows path would hold the panel
+    wide). For showing only: the label copies the path without them."""
+    for sep in ("\\", "/", "_"):
+        text = text.replace(sep, sep + BREAK)
+    return text
+
+
+class PathLabel(QLabel):
+    """A folder's full path, its name in bold, wrapping where it needs to.
+    Right-click (or Ctrl+C after a click) copies the path itself."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__()
+        self.path = str(path)
+        parent, name = self.path[: -len(path.name)], path.name
+        self.setText(f"{html.escape(breakable(parent))}<b>{html.escape(breakable(name))}</b>")
+        self.setTextFormat(Qt.TextFormat.RichText)
+        self.setWordWrap(True)
+        self.setToolTip(f"{self.path}\nRight-click to copy the path")
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._menu)
+
+    def copy(self) -> None:
+        QApplication.clipboard().setText(self.path)
+
+    def _menu(self, pos) -> None:
+        menu = QMenu(self)
+        menu.addAction("Copy path", self.copy)
+        menu.exec(self.mapToGlobal(pos))
+
+    def keyPressEvent(self, e) -> None:
+        if e.matches(QKeySequence.StandardKey.Copy):
+            self.copy()
+        else:
+            super().keyPressEvent(e)
+
+
 class DropArea(QLabel):
     """The QuantAM drop zone (the whole panel takes drops too)."""
 
@@ -160,6 +208,7 @@ class DetailPanel(QScrollArea):
     viewer = pyqtSignal()
     browse = pyqtSignal()
     dropped = pyqtSignal(list)          # file paths
+    shown = pyqtSignal()                # a build (or none) put in the panel
 
     def __init__(self, settings, parent=None) -> None:
         super().__init__(parent)
@@ -223,6 +272,16 @@ class DetailPanel(QScrollArea):
             v.addWidget(card)
         v.addStretch(1)
         self.setWidget(w)
+        self.shown.emit()
+
+    def needed_width(self) -> int:
+        """The width the panel needs to show its build without scrolling
+        sideways (room kept for the scroll bar down the side)."""
+        w = self.widget()
+        if w is None:
+            return 0
+        return (w.minimumSizeHint().width() + 2 * self.frameWidth()
+                + self.verticalScrollBar().sizeHint().width())
 
     def _facts(self, b: Build) -> QFrame:
         facts = QFrame()
@@ -243,12 +302,9 @@ class DetailPanel(QScrollArea):
         steps = []
         # 1. Output folder
         if b.output_dir is not None:
-            # The name, its full path as its tooltip; the buttons on their own line.
-            name = QLabel(f"<b>{b.output_dir.name}</b>")
+            # Its full path; the buttons on their own line.
+            name = PathLabel(b.output_dir)
             name.setObjectName("OutputName")
-            name.setToolTip(str(b.output_dir))
-            name.setWordWrap(True)
-            name.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             open_b = button("Open folder", icon="folder")
             open_b.setObjectName("OpenFolder")
             open_b.clicked.connect(self.open_folder)

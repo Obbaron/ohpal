@@ -7,6 +7,7 @@ from pathlib import Path
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QIcon, QImage, QPainter, QPalette, QPixmap
 from PyQt6.QtSvg import QSvgRenderer
+from PyQt6.QtWidgets import QProxyStyle, QStyle
 
 Role = QPalette.ColorRole
 Group = QPalette.ColorGroup
@@ -109,9 +110,21 @@ def apply(app, scheme: str = "light") -> None:
     for role in (Role.Text, Role.WindowText, Role.ButtonText):
         p.setColor(Group.Disabled, role, QColor(disabled_text))
     p.setColor(Group.Disabled, Role.Button, QColor(disabled_button))
-    app.setStyle("Fusion")
+    app.setStyle(SlowTips("Fusion"))
     app.setPalette(p)
     app.setStyleSheet(STYLESHEET)
+
+
+TOOLTIP_DELAY_MS = 1500      # Qt's own is 700: tips crowded a mouse just passing
+
+
+class SlowTips(QProxyStyle):
+    """Fusion with tooltips that wait for the mouse to rest."""
+
+    def styleHint(self, hint, option=None, widget=None, data=None) -> int:
+        if hint == QStyle.StyleHint.SH_ToolTip_WakeUpDelay:
+            return TOOLTIP_DELAY_MS
+        return super().styleHint(hint, option, widget, data)
 
 
 def bar_colour(status: str) -> str:

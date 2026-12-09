@@ -39,6 +39,7 @@ from . import (
     icons,
     macros,
     parts_view,
+    placement,
     plot_library,
     plotdata,
     plotneeds,
@@ -136,7 +137,7 @@ class MainWindow(QMainWindow):
         # window's screen. With it, only the user (or the system) sizes the
         # window; its contents fit what they are given.
         self.setMinimumSize(MIN_WINDOW_SIZE)
-        self.resize(1300, 820)
+        self.resize(placement.DEFAULT_SIZE)  # app.py then places it (see placement)
 
         from .logconsole import LogBus
 
@@ -3131,4 +3132,5 @@ class MainWindow(QMainWindow):
         for win in list(self._detached):
             win.close()
         self.controller.shutdown()  # stop any running worker thread
+        placement.save(self)  # its size and place, for next time
         super().closeEvent(event)
