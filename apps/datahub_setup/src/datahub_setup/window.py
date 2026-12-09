@@ -11,6 +11,7 @@ from PyQt6.QtCore import (
     QEvent,
     QItemSelectionModel,
     QObject,
+    QRect,
     QRunnable,
     QSize,
     Qt,
@@ -19,7 +20,14 @@ from PyQt6.QtCore import (
     QUrl,
     pyqtSignal,
 )
-from PyQt6.QtGui import QDesktopServices, QPainter, QPalette, QPen
+from PyQt6.QtGui import (
+    QCursor,
+    QDesktopServices,
+    QGuiApplication,
+    QPainter,
+    QPalette,
+    QPen,
+)
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -117,6 +125,30 @@ class BuildTable(QTableView):
             e.acceptProposedAction()
 
 
+DEFAULT_SIZE = QSize(1460, 880)
+FILL = 0.95    # a window restored from maximised: at most this much of the screen
+PANEL = 530    # the selected build's panel, when there's room; never below PANEL_MIN
+PANEL_MIN = 400
+
+
+def opening(free: QRect, minimum: QSize, default: QSize = DEFAULT_SIZE) -> tuple[QSize, bool]:
+    """How the window opens on a screen whose free area (less the taskbar)
+    is ``free``: its size, and whether maximised. The default size when it
+    fits; on a smaller screen (a laptop with display scaling) maximised, to
+    use all of it, the size (for when it's restored) being as much of the
+    default as fits."""
+    fits = free.width() >= default.width() and free.height() >= default.height()
+    size = QSize(max(minimum.width(), min(default.width(), int(free.width() * FILL))),
+                 max(minimum.height(), min(default.height(), int(free.height() * FILL))))
+    return size, not fits
+
+
+def panel_width(window_width: int) -> int:
+    """The panel's share of a window this wide: its usual width, giving way
+    (down to PANEL_MIN) on a narrow window so the list keeps its columns."""
+    return max(PANEL_MIN, min(PANEL, window_width - 880))
+
+
 class NameFill(QObject):
     """Gives one column the room the table gains or loses when the window or
     the splitter is resized, as a stretching column would, while it stays an
@@ -174,9 +206,10 @@ class MainWindow(QMainWindow):
             | Qt.WindowType.WindowMinMaxButtonsHint
             | Qt.WindowType.WindowCloseButtonHint)
         self.setContentsMargins(1, 1, 1, 1)   # room for the 1 px window border
-        self.resize(1460, 880)
+        self.resize(DEFAULT_SIZE)
         self._build_ui()
         self._grips = chrome.ResizeGrips(self)
+        self.start_maximized = False
         self.full = QTimer(self, interval=FULL_SCAN_MS, timeout=self.rescan)
         self.quick = QTimer(self, interval=QUICK_MS, timeout=self.refresh_active)
         if auto:
@@ -287,7 +320,12 @@ class MainWindow(QMainWindow):
         split = QSplitter()
         split.addWidget(self.table)
         split.addWidget(self.panel)
-        split.setSizes([930, 530])
+        split.setSizes([DEFAULT_SIZE.width() - PANEL, PANEL])   # place_on_screen fits it
+        # Resizing the window widens or narrows the list (Name takes it up);
+        # the panel keeps its width.
+        split.setStretchFactor(0, 1)
+        split.setStretchFactor(1, 0)
+        self.split = split
         lay.addWidget(split, 1)
         self.setCentralWidget(central)
         sb = QStatusBar()
@@ -661,6 +699,32 @@ class MainWindow(QMainWindow):
         self._run(work, finished, on_progress, failed)
 
     # -- the frameless window ------------------------------------------------------
+    def place_on_screen(self, screen=None) -> None:
+        """Size and centre the window on ``screen`` (default: the one the mouse
+        pointer is on) before it's shown. A laptop with display scaling has far
+        less room than a desktop monitor, and with no native frame Windows
+        doesn't place the window either."""
+        screen = (screen or QGuiApplication.screenAt(QCursor.pos())
+                  or QGuiApplication.primaryScreen())
+        if screen is None:
+            return
+        free = screen.availableGeometry()
+        size, self.start_maximized = opening(free, self.minimumSizeHint())
+        self.resize(size)
+        self.move(free.x() + (free.width() - size.width()) // 2,
+                  free.y() + (free.height() - size.height()) // 2)
+        width = free.width() if self.start_maximized else size.width()
+        panel = panel_width(width)
+        self.split.setSizes([width - panel, panel])
+
+    def show_placed(self) -> None:
+        """Show it, placed to fit the screen (maximised when it can't)."""
+        self.place_on_screen()
+        if self.start_maximized:
+            self.showMaximized()
+        else:
+            self.show()
+
     def paintEvent(self, event) -> None:
         """A 1 px border, as the native frame had (none when maximised)."""
         super().paintEvent(event)

@@ -43,7 +43,7 @@ def main() -> None:
         app.setWindowIcon(QIcon(str(ICON)))
     theme.apply(app, theme.initial_scheme(app))
     w = MainWindow()
-    w.show()
+    w.show_placed()      # sized and centred to fit the screen it opens on
     sys.exit(app.exec())
 
 

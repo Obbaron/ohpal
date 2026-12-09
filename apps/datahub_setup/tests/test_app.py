@@ -578,3 +578,46 @@ def test_narrow_status_column_keeps_pills_inside(win, qapp):
     assert any(c == fill for c in inside), "the pill is drawn, cut to fit"
     spill = [img.pixelColor(x, y) for x in range(rect.right() + 1, rect.right() + 40)]
     assert not any(c == fill for c in spill), "nothing past the cell's edge"
+
+
+def test_opens_to_fit_the_screen(win):
+    """On a big monitor it opens at its full size, centred; on a smaller
+    screen (a laptop with display scaling: far fewer pixels to Qt) maximised,
+    its restored size fitted and centred. The panel gives way on a narrow
+    window so the list keeps its columns."""
+    from datahub_setup.window import (
+        DEFAULT_SIZE,
+        PANEL,
+        PANEL_MIN,
+        opening,
+        panel_width,
+    )
+    from PyQt6.QtCore import QRect, QSize
+
+    minimum = QSize(843, 133)
+    assert opening(QRect(0, 0, 1920, 1032), minimum) == (DEFAULT_SIZE, False)     # desktop
+    laptop = QRect(0, 0, 1280, 672)          # 1920 x 1080 at 150 %, less the taskbar
+    assert opening(laptop, minimum) == (QSize(1216, 638), True)
+    assert opening(QRect(0, 0, 800, 600), minimum) == (QSize(843, 570), True)  # tiny
+    assert panel_width(1460) == PANEL and panel_width(1280) == PANEL_MIN and panel_width(1350) == 470
+
+    class Screen:                            # the laptop's screen, to the right of another
+        def availableGeometry(self):
+            return QRect(1920, 0, 1280, 672)
+
+    class Desk:
+        def availableGeometry(self):
+            return QRect(0, 0, 1920, 1032)
+
+    w = win
+    w.place_on_screen(Screen())
+    g = w.geometry()
+    assert w.start_maximized and g.size() == QSize(1216, 638), "maximised; this when restored"
+    assert QRect(1920, 0, 1280, 672).contains(g), "on that screen, whole"
+    assert abs(g.center().x() - (1920 + 640)) <= 1 and abs(g.center().y() - 336) <= 1, "centred"
+    assert w.split.sizes()[1] in range(PANEL_MIN - 10, PANEL_MIN + 10), w.split.sizes()
+
+    w.place_on_screen(Desk())
+    assert not w.start_maximized and w.size() == DEFAULT_SIZE
+    assert w.geometry().center() == QRect(0, 0, 1920, 1032).center() or \
+        (w.geometry().center() - QRect(0, 0, 1920, 1032).center()).manhattanLength() <= 2
