@@ -406,3 +406,32 @@ def test_own_title_bar(win, qapp):
     assert chrome.ask(w, "Replace", "Replace it?") is False
     answer(True)
     chrome.tell(w, "Note", "Done.")
+
+
+def test_name_column_resizable_and_fills(win, qapp):
+    """Name can be dragged wider or narrower like the other columns (it used
+    to be a Stretch column, which Qt won't let you resize), yet it still fills
+    the table's spare width and follows the window's width."""
+    from datahub_setup.model import NAME
+    from PyQt6.QtWidgets import QHeaderView
+
+    w = win
+    w.resize(1460, 880)
+    w.show()
+    qapp.processEvents()
+    head = w.table.horizontalHeader()
+    assert head.sectionResizeMode(NAME) == QHeaderView.ResizeMode.Interactive
+    used = sum(head.sectionSize(c) for c in range(head.count()))
+    assert abs(used - w.table.viewport().width()) <= 1, "fills the table when it opens"
+
+    head.resizeSection(NAME, 320)      # what dragging its edge does
+    assert head.sectionSize(NAME) == 320
+    before = w.table.viewport().width()
+    w.resize(w.width() + 120, w.height())   # the list gets its share of the 120 px
+    qapp.processEvents()
+    gained = w.table.viewport().width() - before
+    assert gained > 0 and head.sectionSize(NAME) == 320 + gained, \
+        "grows with the list, from the width it was given"
+    w.resize(w.width() - 400, w.height())
+    qapp.processEvents()
+    assert head.sectionSize(NAME) >= 80, "never below its minimum"

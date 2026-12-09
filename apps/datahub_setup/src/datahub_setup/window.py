@@ -117,6 +117,35 @@ class BuildTable(QTableView):
             e.acceptProposedAction()
 
 
+class NameFill(QObject):
+    """Gives one column the room the table gains or loses when the window or
+    the splitter is resized, as a stretching column would, while it stays an
+    ordinary column the user can drag. It fills the spare width when the
+    table first appears; after that, a width the user drags it to is kept and
+    only grows or shrinks with the table."""
+
+    MIN = 80
+
+    def __init__(self, table: QTableView, column: int) -> None:
+        super().__init__(table)
+        self._table = table
+        self._column = column
+        table.horizontalHeader().setSectionResizeMode(column, QHeaderView.ResizeMode.Interactive)
+        table.viewport().installEventFilter(self)
+
+    def eventFilter(self, obj, event) -> bool:
+        if event.type() == QEvent.Type.Resize:
+            head = self._table.horizontalHeader()
+            old, new = event.oldSize().width(), event.size().width()
+            if old <= 0:     # first shown: fill what the other columns leave
+                others = sum(head.sectionSize(c) for c in range(head.count()) if c != self._column)
+                width = new - others
+            else:
+                width = head.sectionSize(self._column) + new - old
+            head.resizeSection(self._column, max(self.MIN, width))
+        return False
+
+
 class MainWindow(QMainWindow):
     def __init__(self, settings: settings_mod.Settings | None = None, *, threaded: bool = True,
                  auto: bool = True) -> None:
@@ -230,7 +259,9 @@ class MainWindow(QMainWindow):
         head = self.table.horizontalHeader()
         for c, w in enumerate([84, 140, 150, 80, 150, 104, 84, 46, 84]):
             self.table.setColumnWidth(c, w)
-        head.setSectionResizeMode(NAME, QHeaderView.ResizeMode.Stretch)
+        # Name fills the table's spare width but stays draggable (a Stretch
+        # column can't be resized by hand): see NameFill.
+        self._name_fill = NameFill(self.table, NAME)
         head.setSortIndicator(STARTED, Qt.SortOrder.DescendingOrder)
         self.table.setSortingEnabled(True)
         self.table.selectionModel().selectionChanged.connect(self._selection_changed)
