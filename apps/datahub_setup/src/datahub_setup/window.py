@@ -10,7 +10,6 @@ from ohpal.ampm import datahub as dh
 from PyQt6.QtCore import (
     QItemSelectionModel,
     QObject,
-    QProcess,
     QRunnable,
     Qt,
     QThreadPool,
@@ -39,8 +38,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from . import launch, theme
 from . import settings as settings_mod
-from . import theme
 from .model import (
     CSV,
     DATASTORE,
@@ -344,7 +343,7 @@ class MainWindow(QMainWindow):
             if pb is not None and pb.status == "Exporting" and self._popup_status != "Exporting":
                 self.popup.close()
         builds = self.model.builds
-        counts = [f"{len(builds)} builds"]
+        counts = [f"{len(builds)} build" + ("" if len(builds) == 1 else "s")]
         for status in ("Printing", "Exporting", "Stalled", "Incomplete"):
             n = sum(1 for x in builds if x.status == status)
             if n:
@@ -467,14 +466,13 @@ class MainWindow(QMainWindow):
 
     def _launch(self, which: str, label: str, args: list[str] | None = None) -> None:
         program = getattr(self.settings, which)
+        if not program and which == "viewer":
+            program = settings_mod.installed_viewer()
         if not program or not Path(program).exists():
-            QMessageBox.information(self, label, f"Set where {label} is installed in Settings.")
+            QMessageBox.information(self, label, f"{label} wasn't found. Set where it is installed in Settings.")
             self.open_settings()
             return
-        ok = QProcess.startDetached(program, args or [])
-        if isinstance(ok, tuple):
-            ok = ok[0]
-        if not ok:
+        if not launch.start(program, args or []):
             QMessageBox.warning(self, label, f"{label} didn't start ({program}).")
 
     def open_settings(self) -> None:

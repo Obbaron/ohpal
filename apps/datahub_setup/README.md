@@ -18,3 +18,16 @@ A one-off tool: no installer or release. Copy the built folder to the AMPM PC
 and run the `.exe`. Settings (the two roots, where DataHUB and AMPM Viewer are
 installed, machine names) are shared by everyone on the PC:
 `%PROGRAMDATA%\OHPAL\DataHUB Setup\settings.json`.
+
+**Open in AMPM Viewer** starts AMPM Viewer with the build's output folder on
+its command line (it needs a viewer newer than 2.5.0; 2.5.0 opens empty).
+With AMPM Viewer left blank in Settings, it uses the viewer installed for
+whoever is signed in (the viewer's setup installs per user): the folder
+Windows lists it under, else `%LOCALAPPDATA%\Programs\AMPM Viewer`.
+
+The icon (`src/datahub_setup/assets/datahub-setup.ico`, also the `.exe`'s) is
+drawn by `icon/make_icon.py` in AMPM Viewer's icon style: the viewer's layers
+with a gear where its beam lands. Run it to redraw (it needs only PyQt6):
+`uv run python apps/datahub_setup/icon/make_icon.py`. It writes the drawing as
+SVG (one for 48 px up, and the 32 and 16 px sizes on their own pixel grids) and
+packs the `.ico`.

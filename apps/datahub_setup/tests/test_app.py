@@ -3,6 +3,7 @@ list, sorting, the side panel's steps, Create, the paths popup, the QuantAM
 files, notifications and settings."""
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import tree
@@ -228,3 +229,84 @@ def test_settings_saved_for_the_pc(roots, tmp_path):
     sm.save(s)
     again = sm.load()
     assert again.machine("X1") == "SPARE" and again.stall_minutes == 25
+
+
+def test_installed_viewer(tmp_path, monkeypatch):
+    """Blank in Settings: the viewer its setup installed for this user (the
+    registry isn't read here; the setup's default folder is)."""
+    monkeypatch.setattr(sm.sys, "platform", "win32")
+    monkeypatch.setitem(sys.modules, "winreg", None)     # no registry: ImportError
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    assert sm.installed_viewer() == ""
+    exe = tmp_path / "Programs" / "AMPM Viewer" / sm.VIEWER_EXE
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"")
+    assert sm.installed_viewer() == str(exe)
+    monkeypatch.setattr(sm.sys, "platform", "linux")
+    assert sm.installed_viewer() == "", "Windows only"
+
+
+def test_open_in_viewer(win, tmp_path, monkeypatch):
+    """Open in AMPM Viewer starts the viewer with the build's output folder:
+    the program set in Settings, else the one installed; neither: Settings."""
+    from unittest import mock
+
+    from datahub_setup import launch
+
+    w = win
+    started = []
+    monkeypatch.setattr(launch, "start", lambda program, args: started.append((program, args)) or True)
+    exe = tmp_path / "AMPM Viewer.exe"
+    exe.write_bytes(b"")
+    monkeypatch.setattr(sm, "installed_viewer", lambda: str(exe))
+    w.select(key(w, "JR348"))
+    push(w, "OpenViewer").click()
+    assert started == [(str(exe), [str(w.current().output_dir)])]
+
+    own = tmp_path / "mine.exe"
+    own.write_bytes(b"")
+    w.settings.viewer = str(own)
+    push(w, "OpenViewer").click()
+    assert started[-1][0] == str(own), "Settings wins"
+
+    w.settings.viewer = ""
+    monkeypatch.setattr(sm, "installed_viewer", lambda: "")
+    opened = []
+    monkeypatch.setattr(w, "open_settings", lambda: opened.append(True))
+    with mock.patch("datahub_setup.window.QMessageBox.information") as info:
+        push(w, "OpenViewer").click()
+    assert info.called and "wasn't found" in info.call_args[0][2] and opened
+    assert len(started) == 2
+
+
+def test_started_programs_reset_pyinstaller(qapp, monkeypatch, tmp_path):
+    """From the built app, a started program (AMPM Viewer is a PyInstaller
+    app too) starts afresh, not as part of this app; from source, as is."""
+    from datahub_setup import launch
+
+    assert not launch.environment().contains("PYINSTALLER_RESET_ENVIRONMENT")
+    monkeypatch.setattr(launch.sys, "frozen", True, raising=False)
+    assert launch.environment().value("PYINSTALLER_RESET_ENVIRONMENT") == "1"
+    monkeypatch.undo()
+    out = tmp_path / "args.txt"
+    script = tmp_path / "prog.py"
+    script.write_text("import sys, pathlib\n"
+                      "pathlib.Path(sys.argv[1]).write_text('|'.join(sys.argv[2:]))\n")
+    assert launch.start(sys.executable, [str(script), str(out), r"D:\out\JR331 x"])
+    import time
+    t0 = time.time()
+    while not out.exists() and time.time() - t0 < 20:
+        time.sleep(0.05)
+    assert out.read_text() == r"D:\out\JR331 x", "one argument, spaces and all"
+    assert not launch.start(str(tmp_path / "missing.exe"), [])
+
+
+def test_icon(qapp):
+    """The app icon: every size the .ico should hold, the small ones drawn on
+    their own pixel grid (icon/make_icon.py)."""
+    import datahub_setup
+    from PyQt6.QtGui import QIcon
+
+    assert datahub_setup.ICON.is_file()
+    sizes = {s.width() for s in QIcon(str(datahub_setup.ICON)).availableSizes()}
+    assert sizes == {16, 32, 48, 64, 128, 256}, sizes

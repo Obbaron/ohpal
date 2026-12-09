@@ -67,12 +67,25 @@ def main() -> None:
     _windows_app_id()
     app = _App(sys.argv)
     # Started with a file (Windows / Linux: a double-clicked .ampmplot) while
-    # the app is running: that copy opens it and this one ends here.
+    # the app is running: that copy opens it. Started with a build folder
+    # (OHPAL DataHUB Setup's "Open in AMPM Viewer"): the running copy takes it
+    # if that build, or nothing, is open there. This one ends here when
+    # nothing is left for it to open.
     from . import single_instance
 
-    files = [str(Path(f).resolve()) for f in single_instance.openable(sys.argv[1:])]
+    args = sys.argv[1:]
+    files = [str(Path(f).resolve()) for f in single_instance.openable(args)]
+    folder = single_instance.build_folder(args)
+    if folder is not None:
+        folder = str(Path(folder).resolve())
     if files and single_instance.forward(files):
-        sys.exit(0)
+        files = []
+        if folder is None:
+            sys.exit(0)
+    if folder is not None and single_instance.offer_build(folder):
+        folder = None
+        if not files:
+            sys.exit(0)
     app.setWindowIcon(_app_icon())  # every window: main, plots, help, log
     app.setOrganizationName("AMPM")
     app.setApplicationName("AMPM Viewer")
@@ -110,9 +123,12 @@ def main() -> None:
     window.relaunched.connect(adopt)
     app.open_files = window.open_files
     listener = single_instance.Listener(  # noqa: F841
-        lambda paths: current[0].open_files(paths), app)
+        lambda paths: current[0].open_files(paths), app,
+        on_build=lambda path: current[0].offer_build(path))
     if files or app.pending:
         window.open_files(files + app.pending)
         app.pending.clear()
+    if folder is not None:
+        window.open_build_folder(folder)
 
     sys.exit(app.exec())

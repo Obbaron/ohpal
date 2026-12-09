@@ -8,6 +8,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Opening a build from OHPAL DataHUB Setup.** Its **Open in AMPM Viewer**
+  starts the app with the build's folder on the command line (`"AMPM
+  Viewer.exe" <build folder>`), and the build opens without the folder
+  picker: on the Data tab if it has a DataStore, otherwise on the DataStore
+  setup page. An AMPM Viewer already open takes the build when it has
+  nothing loaded (or has that build: its window just comes forward);
+  with another build open, the build opens in a new window and the work
+  there is left alone.
+
+### Fixed
+
+- **Open asked twice** whether to create a DataStore for a build without
+  one. It asks once.
+
 ### Changed
 
 - **Faster per-part plots, Parts view and exports on builds with imported

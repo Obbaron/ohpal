@@ -963,10 +963,41 @@ class MainWindow(QMainWindow):
 
         for path in openable(paths):
             self._open_from_library(path)
+        self._come_forward()
+
+    def _come_forward(self) -> None:
         if self.isMinimized():
             self.showNormal()
         self.raise_()
         self.activateWindow()
+
+    def offer_build(self, folder: str) -> bool:
+        """A build folder another start of the app hands over (OHPAL DataHUB
+        Setup's "Open in AMPM Viewer"). Taken when it is the build open here
+        (the window only comes forward) or when nothing is open (it opens
+        here). Otherwise not taken, and the other start opens it in a window
+        of its own: the work open here is never replaced."""
+        if self.controller.is_open(folder):
+            self._come_forward()
+            self.set_status(f"{Path(folder).name} is already open.")
+            return True
+        if self._has_open_work() or self.controller.is_busy():
+            return False
+        # After the answer has gone back (the load asks nothing, but paints).
+        QTimer.singleShot(0, lambda: self.open_build_folder(folder))
+        return True
+
+    def open_build_folder(self, folder: str) -> None:
+        """Open the build in ``folder``, named on the command line or handed
+        over by another start, and bring the window forward."""
+        from .message_dialog import tell
+
+        self._come_forward()
+        path = Path(folder)
+        if not path.is_dir():
+            tell(self, "Open a build", f"The build folder {folder} wasn't found.")
+            return
+        self.controller.open_folder(path)
 
     def _open_from_library(self, path=None) -> None:
         """Open a frozen plot: it shows the numbers of the build it was

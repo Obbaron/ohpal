@@ -2,7 +2,7 @@
 title: Opening a build
 section: Getting started
 order: 20
-keywords: new, open, recent, favourites, folder, build, load, search, star, single build, info, close, properties, folder picker, select folder
+keywords: new, open, recent, favourites, folder, build, load, search, star, single build, info, close, properties, folder picker, select folder, datahub setup, command line
 context: file.start, file
 ---
 # Opening a build
@@ -37,6 +37,18 @@ Both open a folder picker:
 
 **New** also makes a [Stacked build](help:stacked-builds) (a build printed in
 steps, read as one) and a [Parts table](help:create-excel) (from a build folder).
+
+## From OHPAL DataHUB Setup
+
+On the AMPM PC, **Open in AMPM Viewer** in OHPAL DataHUB Setup opens the
+build here without the folder picker: on the Data tab if it has a DataStore,
+otherwise on the [DataStore setup](help:datastore-setup) page. If AMPM Viewer
+is already open with nothing loaded, or with that build, the build comes up
+there. If another build is open, it opens in a new window, so your work stays
+as it is.
+
+It starts the app with the build's folder on its command line, so a shortcut
+or a script can do the same: `"AMPM Viewer.exe" "D:\builds\JR331_20260612_LNC"`.
 
 ## Info and Close
 

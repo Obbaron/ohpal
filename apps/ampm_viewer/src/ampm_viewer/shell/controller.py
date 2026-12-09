@@ -12,6 +12,7 @@ Stage 2 adds the New / Open flows and the parquet-cache build:
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
@@ -68,6 +69,7 @@ class AppController(QObject):
         # Parts the setup page's Part filter leaves out of the DataStore.
         self._excluded_parts: set[str] = set()
         self._build_root: Path | None = None
+        self._opening: Path | None = None   # the build being loaded, while it loads
         # A one-off background job (Create Excel, DBSCAN part assignment) — kept
         # separate from the query thread so neither blocks the other.
         self._side_thread: QThread | None = None
@@ -119,6 +121,35 @@ class AppController(QObject):
             return
         self._recents.set_last_browse_dir(str(folder.parent))
         self._load(folder, "new", stack=(name, steps))
+
+    def open_folder(self, path: Path) -> None:
+        """Open a build named from outside the app: on the command line, as
+        OHPAL DataHUB Setup's "Open in AMPM Viewer" does. Like Open, without
+        its question: a build with a DataStore opens on its data, one without
+        goes straight to the setup page (asking to open it was the request to
+        set it up)."""
+        if self._busy:
+            return
+        self._recents.set_last_browse_dir(str(Path(path).parent))
+        self._load(Path(path), "open_direct")
+
+    def is_open(self, path) -> bool:
+        """Whether ``path`` is the build open here, or being opened."""
+        def same(a) -> bool:
+            if a is None:
+                return False
+            try:
+                return os.path.samefile(a, path)
+            except OSError:
+                return os.path.normcase(os.path.abspath(a)) == os.path.normcase(
+                    os.path.abspath(path))
+
+        return same(self._build_root if self.session.store is not None else None) or (
+            self._busy and same(self._opening))
+
+    def is_busy(self) -> bool:
+        """A build is loading, or a job that holds the build is running."""
+        return self._busy
 
     def open_recent(self, path: str) -> None:
         """Open a build chosen from the Recent list (treated like Open)."""
@@ -261,13 +292,16 @@ class AppController(QObject):
         # none of its own (its steps' are made as they're needed).
         create = (stack is None and not stackbuild.is_stack_folder(build_root)
                   and not (build_root / "config.toml").exists())
-        if mode == "open" and create and not self._confirm(
-            "No DataStore found for this build.\n\n"
-            "Would you like to create one?",
-            ok_text="Create",
-        ):
-            self._finish_idle("Open cancelled — no DataStore.")
-            return
+        if mode == "open" and create:
+            if not self._confirm(
+                "No DataStore found for this build.\n\n"
+                "Would you like to create one?",
+                ok_text="Create",
+            ):
+                self._finish_idle("Open cancelled: no DataStore.")
+                return
+            mode = "open_direct"   # asked: don't ask again once it's loaded
+        self._opening = build_root
         self.session.begin_load(build_root.name)
         self._pump()  # paint "Loading <build>…" before the (threaded) heavy work
         self._start_load(build_root, mode, create, stack)
@@ -288,6 +322,7 @@ class AppController(QObject):
         thread.start()
 
     def _on_load_error(self, message: str) -> None:
+        self._opening = None
         self._finish_idle(None)
         self.session.fail(message)
 
@@ -295,6 +330,7 @@ class AppController(QObject):
         """Main-thread continuation once the worker has the config + store: set up
         session state, then decide whether to query the cache or go to setup."""
         config, store, source_dir, thickness, _elapsed = result
+        self._opening = None
         self._config = config
         self._build_root = Path(build_root)
         self._columns = None  # all, unless this build saved a selection (below)
@@ -340,11 +376,11 @@ class AppController(QObject):
 
         exists = cached > 0
 
-        if mode == "open":
+        if mode in ("open", "open_direct"):
             if exists:
                 self._begin_query(store)
             else:
-                if self._confirm(
+                if mode == "open_direct" or self._confirm(
                     "No DataStore found for this build.\n\n"
                     "Would you like to create one?",
                     ok_text="Create",
@@ -353,7 +389,7 @@ class AppController(QObject):
                     self._finish_idle(None)
                     self.session.require_setup(config, store.layers, store.columns, False)
                 else:
-                    self._finish_idle("Open cancelled — no DataStore.")
+                    self._finish_idle("Open cancelled: no DataStore.")
             return
 
         # mode == "new"

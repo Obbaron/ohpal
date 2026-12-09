@@ -18,12 +18,44 @@ class Settings:
     output_root: str = "D:\\PROCESSED_DATA_ONLY_JRef_plus_date"
     generator: str = ""          # DataHUB Generator's .exe
     monitor: str = ""            # DataHUB Monitor's .exe
-    viewer: str = ""             # AMPM Viewer's .exe
+    viewer: str = ""             # AMPM Viewer's .exe ('': the one installed, see installed_viewer)
     stall_minutes: int = 10
     machines: dict = field(default_factory=lambda: dict(DEFAULT_MACHINES))
 
     def machine(self, serial: str) -> str:
         return self.machines.get(serial) or serial
+
+
+# AMPM Viewer's Windows setup (apps/ampm_viewer/installer/ampm-viewer.iss):
+# its AppId, which never changes, and the program it installs.
+VIEWER_APP_ID = "{9A17E715-545F-4475-BA2B-AF543A030839}"
+VIEWER_EXE = "AMPM Viewer.exe"
+
+
+def installed_viewer() -> str:
+    """AMPM Viewer as its setup installed it for the user running this app
+    (it installs per user): the folder Windows lists for it under installed
+    programs, else the setup's default folder. '' when it isn't there."""
+    if sys.platform != "win32":
+        return ""
+    found: list[Path] = []
+    try:
+        import winreg
+
+        key = rf"Software\Microsoft\Windows\CurrentVersion\Uninstall\{VIEWER_APP_ID}_is1"
+        for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            try:
+                with winreg.OpenKey(hive, key) as k:
+                    where, _kind = winreg.QueryValueEx(k, "InstallLocation")
+                found.append(Path(where) / VIEWER_EXE)
+            except OSError:
+                pass
+    except ImportError:
+        pass
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        found.append(Path(local) / "Programs" / "AMPM Viewer" / VIEWER_EXE)
+    return next((str(p) for p in found if p.is_file()), "")
 
 
 def path() -> Path:

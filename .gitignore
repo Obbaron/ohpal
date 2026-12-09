@@ -33,6 +33,7 @@ MANIFEST
 *.spec
 # ...but app.spec is our hand-written, checked-in PyInstaller build config.
 !apps/ampm_viewer/app.spec
+!apps/datahub_setup/app.spec
 
 # Installer logs
 pip-log.txt

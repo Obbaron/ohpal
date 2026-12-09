@@ -21,7 +21,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from .settings import Settings
+from .settings import Settings, installed_viewer
 
 
 class SettingsDialog(QDialog):
@@ -37,6 +37,9 @@ class SettingsDialog(QDialog):
         self.generator = self._path(form, "DataHUB Generator", s.generator)
         self.monitor = self._path(form, "DataHUB Monitor", s.monitor)
         self.viewer = self._path(form, "AMPM Viewer", s.viewer)
+        found = installed_viewer()
+        self.viewer.setPlaceholderText(f"Found: {found}" if found
+                                       else "Found on its own once it's installed")
         self.stall = QSpinBox()
         self.stall.setRange(1, 24 * 60)
         self.stall.setSuffix(" min without progress")

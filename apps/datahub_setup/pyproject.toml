@@ -29,7 +29,7 @@ version = {attr = "datahub_setup.__version__"}
 where = ["src"]
 
 [tool.setuptools.package-data]
-datahub_setup = ["assets/icons/*.svg", "assets/icons/LICENSE"]
+datahub_setup = ["assets/*.ico", "assets/icons/*.svg", "assets/icons/LICENSE"]
 
 [tool.uv.sources]
 ohpal-ampm = { workspace = true }
