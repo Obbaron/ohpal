@@ -16,24 +16,27 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from . import theme
+from . import chrome, theme
 from .panel import _muted, button, row
 
 COPIED_MS = 2000
 
 
-class PathsPopup(QWidget):
+class PathsPopup(chrome.DraggableCard, QWidget):
+    """A card with its own close button (no native title bar); drag it by
+    its title or background."""
+
     generator = pyqtSignal()
 
     def __init__(self, parent=None) -> None:
-        super().__init__(parent, Qt.WindowType.Tool | Qt.WindowType.WindowStaysOnTopHint)
+        super().__init__(parent)
         self.setWindowTitle("DataHUB paths")
         self.key = None
         self._copy: list[QPushButton] = []
-        self.v = QVBoxLayout(self)
-        self.v.setContentsMargins(18, 16, 18, 16)
-        self.v.setSpacing(10)
-        self.resize(780, 420)
+        self.v, self.title = chrome.card(
+            self, "DataHUB paths", closable=True,
+            flags=Qt.WindowType.Tool | Qt.WindowType.WindowStaysOnTopHint)
+        self.resize(780, 440)
 
     def set_build(self, b: Build) -> None:
         self.key = b.key
@@ -43,10 +46,8 @@ class PathsPopup(QWidget):
             if item.widget():
                 item.widget().deleteLater()
         self._copy = []
-        head = QLabel(f"DataHUB paths  <span style='font-weight:400;color:{theme.C['muted']}'>"
-                      f"{b.job} {b.name}</span>")
-        head.setObjectName("PopupTitle")
-        self.v.addWidget(head)
+        self.title.setText(f"DataHUB paths  <span style='font-weight:400;color:{theme.C['muted']}'>"
+                           f"{b.job} {b.name}</span>")
         self.v.addWidget(_muted("Paste these into DataHUB Generator. This window stays on top."))
         self.v.addWidget(self._path_row(1, "Build Data Folder", str(b.input_dir or "")))
         self.v.addWidget(self._path_row(2, "Output Folder", str(b.output_dir or "")))

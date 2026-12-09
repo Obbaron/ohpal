@@ -152,7 +152,8 @@ def make(base: Path) -> tuple[Path, Path]:
     logs(o, range(1, 61), finished=True, started=now - 9 * day, last=now - 9 * day + timedelta(minutes=12),
          age_s=9 * 86400, skipped=(12, 13, 40, 41, 42, 43, 44))
     quantam_csv(o / "JR347_parts.csv")
-    # Exporting, its BuildStarted 11 h from its first layer file (a badge)
+    # Exporting; its layer files named 11 h from startTime (the machine's clock:
+    # no badge)
     d = dat_folder(inp, "1QHY97", at(30), "LNC_JR331_20260612.mtt", 120, 120, first_offset_h=11)
     o = out_folder(out, d, "JR331_LNC")
     packets(o, range(1, 81))

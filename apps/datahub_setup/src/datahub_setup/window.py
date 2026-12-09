@@ -8,28 +8,28 @@ from pathlib import Path
 
 from ohpal.ampm import datahub as dh
 from PyQt6.QtCore import (
+    QEvent,
     QItemSelectionModel,
     QObject,
     QRunnable,
+    QSize,
     Qt,
     QThreadPool,
     QTimer,
     QUrl,
     pyqtSignal,
 )
-from PyQt6.QtGui import QDesktopServices
+from PyQt6.QtGui import QDesktopServices, QPainter, QPalette, QPen
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QComboBox,
     QFileDialog,
-    QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
     QMainWindow,
-    QMessageBox,
     QSplitter,
     QStatusBar,
     QTableView,
@@ -38,7 +38,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from . import launch, theme
+from . import chrome, launch, theme
 from . import settings as settings_mod
 from .model import (
     CSV,
@@ -135,8 +135,19 @@ class MainWindow(QMainWindow):
         # Questions the user answers (the tests answer them instead).
         self.ask = self._ask
         self.setWindowTitle("OHPAL DataHUB Setup")
+        # No native frame: the top row is the title bar (see chrome.py), as in
+        # AMPM Viewer. The min / max / close hints keep the taskbar and the
+        # system menu behaving.
+        self.setWindowFlags(
+            Qt.WindowType.Window
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowSystemMenuHint
+            | Qt.WindowType.WindowMinMaxButtonsHint
+            | Qt.WindowType.WindowCloseButtonHint)
+        self.setContentsMargins(1, 1, 1, 1)   # room for the 1 px window border
         self.resize(1460, 880)
         self._build_ui()
+        self._grips = chrome.ResizeGrips(self)
         self.full = QTimer(self, interval=FULL_SCAN_MS, timeout=self.rescan)
         self.quick = QTimer(self, interval=QUICK_MS, timeout=self.refresh_active)
         if auto:
@@ -150,16 +161,27 @@ class MainWindow(QMainWindow):
         lay = QVBoxLayout(central)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
-        bar = QFrame()
+        # The title bar: the app's icon and name, search and machine filter;
+        # the empty middle drags the window; when the folders were last
+        # checked, Refresh and Settings (icons only), the window buttons.
+        bar = chrome.TitleBar()
         bar.setObjectName("TopBar")
+        bar.setFixedHeight(chrome.BAR_HEIGHT)
+        self.title_bar = bar
         h = QHBoxLayout(bar)
-        h.setContentsMargins(14, 10, 14, 10)
-        h.setSpacing(10)
+        h.setContentsMargins(10, 0, 0, 0)
+        h.setSpacing(8)
+        self._title_icon = QLabel()
+        self._title_icon.setFixedSize(18, 18)
+        self._title_icon.setScaledContents(True)
+        self._title_icon.setPixmap(self.windowIcon().pixmap(36, 36))
+        h.addWidget(self._title_icon)
         name = QLabel("OHPAL DataHUB Setup")
         name.setObjectName("AppName")
         h.addWidget(name)
-        h.addSpacing(18)
+        h.addSpacing(16)
         self.search = QLineEdit()
+        self.search.setObjectName("Search")
         self.search.setPlaceholderText("Search job or name")
         self.search.addAction(theme.icon("search", theme.C["muted"]), QLineEdit.ActionPosition.LeadingPosition)
         self.search.setFixedWidth(240)
@@ -172,16 +194,19 @@ class MainWindow(QMainWindow):
         h.addStretch(1)
         self.checked = _muted("", wrap=False)
         h.addWidget(self.checked)
-        refresh = QToolButton()
-        refresh.setText("⟳  Refresh")
-        refresh.clicked.connect(self.rescan)
-        h.addWidget(refresh)
-        sett = QToolButton()
-        sett.setIcon(theme.icon("settings"))
-        sett.setText(" Settings")
-        sett.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        sett.clicked.connect(self.open_settings)
-        h.addWidget(sett)
+        for key, icon, tip, slot in (("Refresh", "renew", "Refresh: check the folders now", self.rescan),
+                                     ("Settings", "settings", "Settings", self.open_settings)):
+            btn = QToolButton()
+            btn.setObjectName(key)
+            btn.setToolTip(tip)
+            btn.setAutoRaise(True)
+            btn.setIcon(theme.icon(icon, theme.C["text"], 18))
+            btn.setIconSize(QSize(18, 18))
+            btn.clicked.connect(slot)
+            h.addWidget(btn)
+        h.addSpacing(6)
+        self._win_btns = chrome.WindowButtons(self, theme.C["text"])
+        h.addWidget(self._win_btns, 0, Qt.AlignmentFlag.AlignTop)
         lay.addWidget(bar)
 
         self.model = BuildsModel(self.settings, self)
@@ -234,6 +259,7 @@ class MainWindow(QMainWindow):
         lay.addWidget(split, 1)
         self.setCentralWidget(central)
         sb = QStatusBar()
+        sb.setSizeGripEnabled(False)   # the window's own grips resize it
         self.counts = QLabel("")
         sb.addWidget(self.counts)
         self.free_label = _muted("", wrap=False)
@@ -425,11 +451,11 @@ class MainWindow(QMainWindow):
         try:
             folder = dh.create_output_folder(b, root, name)
         except FileExistsError:
-            QMessageBox.warning(self, "Output folder",
-                                f"There's already a folder called {dh.safe_name(name)} in {root}.")
+            chrome.tell(self, "Output folder",
+                        f"There's already a folder called {dh.safe_name(name)} in {root}.")
             return
         except (OSError, ValueError) as exc:
-            QMessageBox.warning(self, "Output folder", f"The folder couldn't be made: {exc}")
+            chrome.tell(self, "Output folder", f"The folder couldn't be made: {exc}")
             return
         b = copy.copy(b)
         b.output_dir = folder
@@ -471,17 +497,17 @@ class MainWindow(QMainWindow):
         if not program or not Path(program).exists():
             need = (f" {'.'.join(map(str, settings_mod.MIN_VIEWER))} or later"
                     if which == "viewer" else "")
-            QMessageBox.information(self, label, f"{label}{need} wasn't found. Install it, "
-                                    "or set where it is installed in Settings.")
+            chrome.tell(self, label, f"{label}{need} wasn't found. Install it, "
+                        "or set where it is installed in Settings.")
             self.open_settings()
             return
         if which == "viewer":
             problem = settings_mod.viewer_problem(program)
             if problem:
-                QMessageBox.information(self, label, problem)
+                chrome.tell(self, label, problem)
                 return
         if not launch.start(program, args or []):
-            QMessageBox.warning(self, label, f"{label} didn't start ({program}).")
+            chrome.tell(self, label, f"{label} didn't start ({program}).")
 
     def open_settings(self) -> None:
         dlg = SettingsDialog(self.settings, self)
@@ -491,7 +517,7 @@ class MainWindow(QMainWindow):
         try:
             settings_mod.save(new)
         except OSError as exc:
-            QMessageBox.warning(self, "Settings", f"The settings couldn't be saved: {exc}")
+            chrome.tell(self, "Settings", f"The settings couldn't be saved: {exc}")
             return
         self.settings.__dict__.update(new.__dict__)
         self.rescan()
@@ -509,11 +535,7 @@ class MainWindow(QMainWindow):
         self.add_files(b, files)
 
     def _ask(self, title: str, text: str, yes: str) -> bool:
-        box = QMessageBox(QMessageBox.Icon.Question, title, text, parent=self)
-        ok = box.addButton(yes, QMessageBox.ButtonRole.AcceptRole)
-        box.addButton(QMessageBox.StandardButton.Cancel)
-        box.exec()
-        return box.clickedButton() is ok
+        return chrome.ask(self, title, text, ok_text=yes)
 
     def add_files(self, b: dh.Build | None, files: list) -> None:
         """QuantAM files dropped or browsed for: sorted by content, checked
@@ -590,6 +612,40 @@ class MainWindow(QMainWindow):
 
         self.panel.copying[key] = (0, max(src.stat().st_size, 1))
         self._run(work, finished, on_progress, failed)
+
+    # -- the frameless window ------------------------------------------------------
+    def paintEvent(self, event) -> None:
+        """A 1 px border, as the native frame had (none when maximised)."""
+        super().paintEvent(event)
+        if self.isMaximized() or self.isFullScreen():
+            return
+        painter = QPainter(self)
+        painter.setPen(QPen(self.palette().color(QPalette.ColorRole.Mid), 1))
+        painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
+        painter.end()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if getattr(self, "_grips", None) is not None:
+            self._grips.place()
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange:
+            edge = 0 if (self.isMaximized() or self.isFullScreen()) else 1
+            self.setContentsMargins(edge, edge, edge, edge)
+            if getattr(self, "_win_btns", None) is not None:
+                self._win_btns.sync()
+            if getattr(self, "_grips", None) is not None:
+                self._grips.place()
+            self.update()
+
+    def event(self, event) -> bool:
+        # The window icon is shown on our own bar; follow it when it's set.
+        if (event.type() == QEvent.Type.WindowIconChange
+                and getattr(self, "_title_icon", None) is not None):
+            self._title_icon.setPixmap(self.windowIcon().pixmap(36, 36))
+        return super().event(event)
 
     def closeEvent(self, e) -> None:
         self.full.stop()

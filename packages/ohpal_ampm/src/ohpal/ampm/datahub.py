@@ -39,8 +39,6 @@ TERMINATED = "terminated.txt"
 DEFAULT_MACHINES = {"1QHY97": "MAIN", "1QJ059": "RBV"}
 
 _DAT_RE = re.compile(r"^AMPM_(\d+)_L(\d+)_.*\.dat$", re.IGNORECASE)
-_DAT_STAMP_RE = re.compile(r"_(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})-(\d{2})\.dat$",
-                           re.IGNORECASE)
 _PACKET_RE = re.compile(r"^Packet data for layer (\d+), laser (\d+)\.txt$", re.IGNORECASE)
 _TOKENS_LOG_RE = re.compile(r"^BuildTokens_\d{8}-\d{6}\.log$", re.IGNORECASE)
 _STATUS_LINE_RE = re.compile(r"Layer:\s*(\d+)\s*\[\s*(Processed|\*+\s*SKIPPED\s*\*+)\s*\]\s*(\S+)")
@@ -51,9 +49,6 @@ _BAD_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 #: A CSV part further than this from its box's centre doesn't match it.
 PART_TOLERANCE_MM = 0.5
-#: ``startTime`` further than this from the first layer file's time stamp:
-#: the BuildStarted file may belong to another build.
-START_MISMATCH = timedelta(hours=3)
 
 
 # --------------------------------------------------------------------------
@@ -230,7 +225,6 @@ class PrintState:
     """A ``.DAT`` folder: the layers printed so far and whether it has ended."""
 
     layers: dict[int, int] = field(default_factory=dict)   # layer -> file size
-    first_stamp: datetime | None = None                    # first layer file's name (local)
     last_mtime: float | None = None
     ended: bool = False
     terminated: bool = False
@@ -246,7 +240,6 @@ class PrintState:
 
 def read_print(folder: Path) -> PrintState:
     st = PrintState()
-    first = None
     try:
         entries = list(os.scandir(folder))
     except OSError:
@@ -268,15 +261,6 @@ def read_print(folder: Path) -> PrintState:
                 continue
             st.layers[layer] = s.st_size
             st.last_mtime = max(st.last_mtime or 0.0, s.st_mtime)
-            if first is None or layer < first[0]:
-                first = (layer, name)
-    if first is not None:
-        m = _DAT_STAMP_RE.search(first[1])
-        if m:
-            try:
-                st.first_stamp = datetime(*map(int, m.groups()))  # noqa: DTZ001 - local, as named
-            except ValueError:
-                pass
     return st
 
 
@@ -503,12 +487,8 @@ def refresh(b: Build, *, stall_minutes: float = 10, now: datetime | None = None,
 
     if info.uneven:
         b.badges.append("Layer heights aren't evenly spaced")
-    if p is not None and p.first_stamp is not None:
-        local = info.start_local.replace(tzinfo=None)
-        if abs(p.first_stamp - local) > START_MISMATCH:
-            hours = abs(p.first_stamp - local).total_seconds() / 3600
-            b.badges.append(f"BuildStarted may belong to another build: its start time is "
-                            f"{hours:.0f} h from the first layer file")
+    # (No check of startTime against the layer files' time stamps: those come
+    # from the machine's own clock, which is often hours out, 2026-12-09.)
     if p is not None and not p.printing and 0 < p.count < info.layers:
         b.badges.append(f"Stopped at layer {max(p.layers)} of {info.layers}")
 

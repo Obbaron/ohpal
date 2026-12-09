@@ -246,14 +246,14 @@ def test_badges(tmp_path):
     inp = tmp_path / "in"
     dat_build(inp, "a", printed=6, ended=True)                        # stopped early
     dat_build(inp, "b", start=START + timedelta(days=1),
-              first_stamp=datetime(2026, 6, 14, 9, 0))  # noqa: DTZ001               # 11 h off
+              first_stamp=datetime(2026, 6, 14, 9, 0))  # noqa: DTZ001     # 11 h off: no badge
     dat_build(inp, "c", start=START + timedelta(days=2))
     dat_build(inp, "c copy", start=START + timedelta(days=2))         # the same build twice
     dat_build(inp, "d", start=START + timedelta(days=3), heights=[30, 60, 100])
     builds = {b.input_dir.name: b for b in dh.scan(inp, tmp_path / "out", now=NOW)}
     assert len(builds) == 4
     assert builds["a"].badges == ["Stopped at layer 6 of 10"]
-    assert builds["b"].badges[0].startswith("BuildStarted may belong to another build")
+    assert builds["b"].badges == [], "the machine's clock can be hours out: not checked"
     assert builds["c"].badges == ["The same build is in 2 build data folders"]
     assert "Layer heights aren't evenly spaced" in builds["d"].badges
     assert [b.input_dir.name for b in dh.scan(inp, tmp_path / "out", now=NOW)] == ["d", "c", "b", "a"]

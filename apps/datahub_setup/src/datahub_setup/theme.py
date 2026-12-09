@@ -72,9 +72,11 @@ QStatusBar { background: palette(base); border-top: 1px solid palette(mid); }
 QStatusBar::item { border: none; }
 #TopBar { background: palette(base); border-bottom: 1px solid palette(mid); }
 #AppName { font-size: 15px; font-weight: 600; }
+#Search { background: palette(window); border: 1px solid palette(mid); border-radius: 5px;
+    padding: 3px 4px; }
+#Search:focus { border-color: palette(highlight); }
 #Facts { background: palette(alternate-base); border-radius: 8px; }
 #BuildTitle { font-size: 20px; font-weight: 600; }
-#PopupTitle { font-size: 17px; font-weight: 600; }
 #PathBox { background: palette(base); border: 1px solid palette(mid); border-radius: 8px; }
 #CheckBox { background: palette(alternate-base); border-radius: 8px; }
 """

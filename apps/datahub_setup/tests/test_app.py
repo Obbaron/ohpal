@@ -47,7 +47,7 @@ def test_list(win):
     assert dict(zip(rows(w), rows(w, CSV)))["JR349"] == "✗", "another build's CSV"
     badged = {j for j, b in zip(rows(w), (w.proxy.index(r, JOB).data(Qt.ItemDataRole.UserRole + 3)
                                           for r in range(w.proxy.rowCount()))) if b}
-    assert badged == {"JR331", "JR299"}
+    assert badged == {"JR299"}, "JR331's clock is 11 h out: not a badge"
     name = w.proxy.index(rows(w).index("JR288"), 2).data(Qt.ItemDataRole.ToolTipRole)
     assert "wasn't found" in name, "only in the output root"
     assert w.counts.text() == "9 builds  ·  1 printing  ·  1 exporting  ·  1 stalled  ·  1 incomplete"
@@ -90,7 +90,7 @@ def test_steps_per_status(win):
     assert not w.popup.isVisible(), "no DataHUB while printing"
     w.select(key(w, "JR331"))
     t = texts(w)
-    assert "BuildStarted may belong to another build" in t and "80 of 120" in t and "min left" in t
+    assert "80 of 120" in t and "min left" in t and "another build" not in t
     assert not [x for x in w.panel.widget().findChildren(QPushButton) if x.objectName() == "OpenViewer"], \
         "not reached yet: the title only"
     w.select(key(w, "JR349"))
@@ -125,7 +125,7 @@ def test_create_and_paths(win, qapp):
     w.select(other.key)
     w.panel.name_edit.setText(want)
     from unittest import mock
-    with mock.patch("datahub_setup.window.QMessageBox.warning") as warn:
+    with mock.patch("datahub_setup.chrome.tell") as warn:
         push(w, "Create").click()
     assert warn.called and "already a folder" in warn.call_args[0][2]
     assert w.current().output_dir is None
@@ -277,7 +277,7 @@ def test_open_in_viewer(win, tmp_path, monkeypatch):
     monkeypatch.setattr(sm, "installed_viewer", lambda: "")
     opened = []
     monkeypatch.setattr(w, "open_settings", lambda: opened.append(True))
-    with mock.patch("datahub_setup.window.QMessageBox.information") as info:
+    with mock.patch("datahub_setup.chrome.tell") as info:
         push(w, "OpenViewer").click()
     assert info.called and "wasn't found" in info.call_args[0][2] and opened
     assert len(started) == 2
@@ -334,7 +334,7 @@ def test_viewer_must_be_2_6(win, tmp_path, monkeypatch):
     version = {"v": (2, 5, 0, 0)}
     monkeypatch.setattr(sm, "file_version", lambda path: version["v"])
 
-    with mock.patch("datahub_setup.window.QMessageBox.information") as info:
+    with mock.patch("datahub_setup.chrome.tell") as info:
         push(w, "OpenViewer").click()
     assert not started and "AMPM Viewer 2.5.0 can't open builds" in info.call_args[0][2]
     assert "2.6.0 or later" in info.call_args[0][2]
@@ -349,3 +349,60 @@ def test_viewer_must_be_2_6(win, tmp_path, monkeypatch):
     assert "has no version number" in sm.viewer_problem(str(exe))
     monkeypatch.setattr(sm.sys, "platform", "linux")
     assert sm.viewer_problem(str(exe)) is None, "off Windows (development) it's let through"
+
+
+def test_own_title_bar(win, qapp):
+    """No native window frame, as AMPM Viewer: the top row is the title bar,
+    with Refresh and Settings as icons only and the window buttons; dialogs
+    and the paths popup are frameless cards; questions and notices are cards."""
+    from datahub_setup import chrome
+    from datahub_setup.settings_dialog import SettingsDialog
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtWidgets import QApplication, QToolButton
+
+    w = win
+    frameless = Qt.WindowType.FramelessWindowHint
+    assert w.windowFlags() & frameless
+    bar = w.title_bar
+    assert isinstance(bar, chrome.TitleBar) and bar.height() == chrome.BAR_HEIGHT
+    for name, tip in (("Refresh", "Refresh"), ("Settings", "Settings")):
+        btn = bar.findChild(QToolButton, name)
+        assert btn is not None and btn.text() == "" and not btn.icon().isNull()
+        assert btn.toolTip().startswith(tip)
+    assert {b.objectName() for b in w._win_btns.findChildren(QToolButton)} >= {"WinMin", "WinMax", "WinClose"}
+    assert len(w._grips.grips()) == 8 and not w.statusBar().isSizeGripEnabled()
+
+    w.showNormal()
+    qapp.processEvents()
+    assert w._win_btns.max_btn.toolTip() == "Maximise" and w.contentsMargins().left() == 1
+    w._win_btns.max_btn.click()
+    qapp.processEvents()
+    assert w.isMaximized() and w._win_btns.max_btn.toolTip() == "Restore"
+    assert w.contentsMargins().left() == 0 and not any(g.isVisible() for g in w._grips.grips().values())
+    chrome.toggle_maximized(w)
+    qapp.processEvents()
+    assert not w.isMaximized()
+
+    dlg = SettingsDialog(w.settings, w)
+    assert dlg.windowFlags() & frameless and dlg.findChild(QToolButton, "CardClose") is None, "Cancel closes it"
+    dlg.deleteLater()
+    w.select(key(w, "JR350"))
+    w.show_paths()
+    assert w.popup.windowFlags() & frameless and w.popup.windowFlags() & Qt.WindowType.WindowStaysOnTopHint
+    assert "JR350" in w.popup.title.text()
+    w.popup.findChild(QToolButton, "CardClose").click()
+    qapp.processEvents()
+    assert not w.popup.isVisible()
+
+    def answer(accept: bool):
+        def go():
+            d = QApplication.activeModalWidget()
+            assert isinstance(d, chrome.CardMessage) and d.windowFlags() & frameless
+            d.accept() if accept else d.reject()
+        QTimer.singleShot(0, go)
+    answer(True)
+    assert chrome.ask(w, "Replace", "Replace it?", ok_text="Replace") is True
+    answer(False)
+    assert chrome.ask(w, "Replace", "Replace it?") is False
+    answer(True)
+    chrome.tell(w, "Note", "Done.")

@@ -17,20 +17,23 @@ from PyQt6.QtWidgets import (
     QSpinBox,
     QTableWidget,
     QTableWidgetItem,
-    QVBoxLayout,
     QWidget,
 )
 
+from . import chrome
 from .settings import Settings, installed_viewer
 
 
-class SettingsDialog(QDialog):
+class SettingsDialog(chrome.DraggableCard, QDialog):
+    """A card, like AMPM Viewer's dialogs (no native title bar): drag it by
+    its title or background."""
+
     def __init__(self, s: Settings, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Settings")
-        self.resize(640, 520)
+        self.resize(680, 560)
         self._s = s
-        v = QVBoxLayout(self)
+        v, _title = chrome.card(self, "Settings")
         form = QFormLayout()
         self.input_root = self._path(form, "Build data (input) root", s.input_root, folder=True)
         self.output_root = self._path(form, "DataHUB output root", s.output_root, folder=True)
@@ -64,6 +67,8 @@ class SettingsDialog(QDialog):
         v.addLayout(h)
         v.addWidget(QLabel("These settings are shared by everyone who uses this PC."))
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Save).setStyleSheet(chrome.PRIMARY_QSS)
+        chrome.plain_buttons(buttons)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         v.addWidget(buttons)
