@@ -49,7 +49,6 @@ from typing import Iterator
 
 import numpy as np
 import polars as pl
-from scipy.spatial import KDTree
 
 from ohpal.core.build import BuildParts
 
@@ -789,6 +788,9 @@ def assign_nearest_part(
     dist_sums = np.zeros(n_parts, dtype=np.float64)
     dist_maxs = np.zeros(n_parts, dtype=np.float32)
     n_too_far = 0
+
+    # Imported here, not at the top: reading a parts CSV needs no SciPy.
+    from scipy.spatial import KDTree
 
     tree = KDTree(np.column_stack((px, py)))
 
