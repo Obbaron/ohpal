@@ -1,6 +1,6 @@
 ; Inno Setup script for AMPM Viewer's Windows setup.
 ;
-; Don't compile this by hand: `just installer` (installer/build_installer.py)
+; Don't compile this by hand: `just viewer installer` (installer/build_installer.py)
 ; builds the app first and passes the version, architecture and folders below
 ; with /D. Needs Inno Setup 6.6 or later (https://jrsoftware.org/isinfo.php).
 ;
@@ -19,7 +19,7 @@
 ;   uninstall keeps everything, unless given /TIDY (then both go).
 
 #ifndef AppVersion
-  #error Run installer/build_installer.py (just installer): it passes the version and folders.
+  #error Run installer/build_installer.py (just viewer installer): it passes the version and folders.
 #endif
 #if VER < EncodeVer(6, 6, 0)
   #error Inno Setup 6.6 or later is needed (CreateCustomForm with a size, x64compatible / arm64).

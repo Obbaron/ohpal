@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec for OHPAL DataHUB Setup (``just build-datahub``, on Windows).
+"""PyInstaller spec for OHPAL DataHUB Setup (``just datahub build``, on Windows).
 
 Output: apps/datahub_setup/dist/datahub-setup-v<version>/ holding
 "OHPAL DataHUB Setup.exe" and its _internal folder; copy the folder to the AMPM

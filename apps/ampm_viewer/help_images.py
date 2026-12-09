@@ -1,7 +1,7 @@
 """The help articles' screenshots: cropped, marked up and saved into
 ``shell/assets/help/images`` from the screenshots they were taken from.
 
-    just help-images <folder of screenshots>
+    just viewer help-images <folder of screenshots>
 
 The screenshots themselves are not kept in the repository (they are whole
 screens, with whatever else was on them); ``SHOTS`` says, for each image an

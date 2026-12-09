@@ -1,0 +1,43 @@
+# AMPM Viewer's recipes: `just viewer <recipe>` from anywhere in the workspace.
+# They run in this folder (apps/ampm_viewer); folders you name are taken from
+# where you ran `just`.
+
+set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
+
+# a build folder for the GUI scenarios (written against JR299)
+test_build := env_var_or_default("AMPM_TEST_BUILD", "")
+
+# launch AMPM Viewer
+run:
+    uv run --no-sync ampm-viewer
+
+# its GUI scenarios on a build folder, several at once (just viewer test "C:\builds\JR299", or set AMPM_TEST_BUILD)
+test build=test_build:
+    uv run --no-sync python -m pytest -n auto --dist worksteal "--build={{ if build == "" { "" } else { join(invocation_directory(), build) } }}"
+
+# compile it from app.spec: dist/ampm-viewer-v<version>-<arch>/ (macOS: also dist/AMPM Viewer.app)
+build:
+    uv run pyinstaller --noconfirm app.spec
+
+# build, then the installer: a setup .exe on Windows (Inno Setup 6.6+), a .dmg on macOS
+installer: build
+    uv run --no-sync python installer/build_installer.py
+
+# the help articles' pictures, cropped and marked, from a folder of screenshots (SHOTS in help_images.py)
+help-images folder:
+    uv run --no-sync python help_images.py "{{ join(invocation_directory(), folder) }}"
+
+# the whole release (just viewer release 2.7.0; --dry-run shows the plan, --yes asks nothing)
+[group('release')]
+release version *flags:
+    uv run --no-sync python release.py release {{version}} {{flags}}
+
+# only the release files: version, changelog section, docs/release-notes/v<version>.md
+[group('release')]
+release-prep version:
+    uv run --no-sync python release.py prepare {{version}}
+
+# publish the draft GitHub release once its installers are attached (needs gh)
+[group('release')]
+release-publish version:
+    uv run --no-sync python release.py publish {{version}}

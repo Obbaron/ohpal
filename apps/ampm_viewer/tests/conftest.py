@@ -4,7 +4,7 @@ The GUI scenarios need a real build folder (they were written against JR299:
 10 layers, 20 parts, a parts CSV, an STL and a DHXML). It isn't in the repo:
 point the tests at one on your machine, any of these ways:
 
-    just test-app "C:\\builds\\JR299"
+    just viewer test "C:\\builds\\JR299"
     pytest apps/ampm_viewer/tests "--build=C:\\builds\\JR299"
     AMPM_TEST_BUILD=/path/to/JR299 pytest apps/ampm_viewer/tests
 

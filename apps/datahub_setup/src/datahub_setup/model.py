@@ -290,16 +290,31 @@ def _font(base: QFont, factor: float = 1.0) -> QFont:
 
 
 class PillDelegate(QStyledItemDelegate):
+    """The status as a pill. In a column too narrow for it, the text is cut
+    short ("Ready f…") and the pill fits the cell; the full status is in the
+    cell's tooltip."""
+
+    PAD = 22        # the pill's padding around its text
+    MARGIN = 6      # from the cell's edges
+
     def paint(self, p, opt, idx) -> None:
         self.initStyleOption(opt, idx)
         text = idx.data()
         fg, bg = theme.PILL.get(text, (theme.C["text"], theme.C["badge_bg"]))
         p.save()
+        p.setClipRect(opt.rect)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         _selected_bg(p, opt)
         p.setFont(_font(opt.font, 0.92))
-        w = p.fontMetrics().horizontalAdvance(text) + 22
-        r = QRectF(opt.rect.x() + 6, opt.rect.center().y() - 10, w, 20)
+        fm = p.fontMetrics()
+        room = opt.rect.width() - 2 * self.MARGIN
+        if fm.horizontalAdvance(text) + self.PAD > room:
+            text = fm.elidedText(text, Qt.TextElideMode.ElideRight, max(0, room - self.PAD))
+        w = min(fm.horizontalAdvance(text) + self.PAD, max(0, room))
+        if w <= 0:
+            p.restore()
+            return
+        r = QRectF(opt.rect.x() + self.MARGIN, opt.rect.center().y() - 10, w, 20)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(bg))
         p.drawRoundedRect(r, 10, 10)
@@ -313,6 +328,7 @@ class PacketsDelegate(QStyledItemDelegate):
         b: Build = idx.data(BUILD_ROLE)
         self.initStyleOption(opt, idx)
         p.save()
+        p.setClipRect(opt.rect)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         _selected_bg(p, opt)
         r = opt.rect.adjusted(8, 4, -10, -4)
@@ -338,6 +354,7 @@ class TickDelegate(QStyledItemDelegate):
         self.initStyleOption(opt, idx)
         text = idx.data()
         p.save()
+        p.setClipRect(opt.rect)
         _selected_bg(p, opt)
         p.setFont(_font(opt.font))
         b: Build = idx.data(BUILD_ROLE)
@@ -356,6 +373,7 @@ class JobDelegate(QStyledItemDelegate):
         text, badges = idx.data(), idx.data(BADGE_ROLE)
         b: Build = idx.data(BUILD_ROLE)
         p.save()
+        p.setClipRect(opt.rect)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         _selected_bg(p, opt)
         p.setFont(_font(opt.font))

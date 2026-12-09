@@ -554,3 +554,27 @@ def test_viewer_step_title_is_the_button(win):
     card = step4()
     assert not card.findChildren(QPushButton)
     assert [x.text() for x in card.findChildren(QLabel)][-1] == "Open in AMPM Viewer"
+
+
+def test_narrow_status_column_keeps_pills_inside(win, qapp):
+    """A Status column made narrow cuts the pill's text short and keeps the
+    pill inside its cell: nothing spills into Packets."""
+    from datahub_setup import theme
+    from PyQt6.QtGui import QColor
+
+    w = win
+    w.resize(1460, 880)
+    w.show()
+    qapp.processEvents()
+    row = rows(w).index("JR350")                       # Ready for DataHUB: the longest
+    head = w.table.horizontalHeader()
+    head.resizeSection(STATUS, 70)
+    qapp.processEvents()
+    img = w.table.viewport().grab().toImage()
+    rect = w.table.visualRect(w.proxy.index(row, STATUS))
+    fill = QColor(theme.PILL["Ready for DataHUB"][1])
+    y = rect.center().y()
+    inside = [img.pixelColor(x, y) for x in range(rect.left() + 8, rect.right() - 6)]
+    assert any(c == fill for c in inside), "the pill is drawn, cut to fit"
+    spill = [img.pixelColor(x, y) for x in range(rect.right() + 1, rect.right() + 40)]
+    assert not any(c == fill for c in spill), "nothing past the cell's edge"

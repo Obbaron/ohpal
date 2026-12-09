@@ -1,10 +1,10 @@
 """Release AMPM Viewer: everything from "the work is pushed" to "the installers
-are on GitHub", run by ``just release <version>``.
+are on GitHub", run by ``just viewer release <version>``.
 
-    just release 2.2.0            the whole release, step by step (asks before
-                                  each step that changes the repository)
-    just release-prep 2.2.0       only the files: version, changelog, notes
-    just release-publish 2.2.0    publish the draft release
+    just viewer release 2.2.0          the whole release, step by step (asks
+                                       before each step that changes the repository)
+    just viewer release-prep 2.2.0     only the files: version, changelog, notes
+    just viewer release-publish 2.2.0  publish the draft release
 
 Steps of ``release`` (stops at the first problem; nothing is pushed before the
 tests pass):
@@ -310,7 +310,7 @@ def publish(version: str, yes: bool) -> None:
         run("gh", "release", "edit", tag, "--draft=false")
         print(f"Published: {info.get('url')}")
     else:
-        print(f"Left as a draft. Later: just release-publish {version}")
+        print(f"Left as a draft. Later: just viewer release-publish {version}")
 
 
 def release(version: str, *, yes: bool, dry_run: bool, skip_tests: bool,
@@ -366,7 +366,7 @@ def release(version: str, *, yes: bool, dry_run: bool, skip_tests: bool,
     run_id = wait_for_run(tag)
     if run_id is None:
         print("The workflow run hasn't appeared yet: see the Actions tab. "
-              f"Then: just release-publish {version}")
+              f"Then: just viewer release-publish {version}")
         return
     print(f"Following the Release workflow (run {run_id}); this takes 10 to 15 minutes.")
     result = subprocess.run(["gh", "run", "watch", run_id, "--exit-status",
@@ -374,7 +374,7 @@ def release(version: str, *, yes: bool, dry_run: bool, skip_tests: bool,
     if result.returncode != 0:
         raise ReleaseError(f"the Release workflow failed: gh run view {run_id} --log-failed; "
                            f"fix it, then re-run it from the Actions tab and "
-                           f"run: just release-publish {version}")
+                           f"run: just viewer release-publish {version}")
     publish(version, yes)
 
 

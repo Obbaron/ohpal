@@ -6,7 +6,7 @@ executable both start it through `app.main()`.
 ## Run
 
 ```
-python -m ampm_viewer            # or: uv run ampm-viewer / just run
+python -m ampm_viewer            # or: uv run ampm-viewer / just viewer run
 python -m ampm_viewer.shell      # the same app
 ```
 

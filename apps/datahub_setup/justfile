@@ -1,0 +1,17 @@
+# OHPAL DataHUB Setup's recipes: `just datahub <recipe>` from anywhere in the
+# workspace. They run in this folder (apps/datahub_setup). A one-off tool: no
+# installer or release.
+
+set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
+
+# launch OHPAL DataHUB Setup
+run:
+    uv run --no-sync datahub-setup
+
+# its tests (on a fake input and output root: tests/tree.py)
+test:
+    uv run --no-sync python -m pytest
+
+# compile it from app.spec: dist/datahub-setup-v<version>/ (copy that folder to the AMPM PC)
+build:
+    uv run pyinstaller --noconfirm app.spec

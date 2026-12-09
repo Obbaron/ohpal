@@ -1,5 +1,5 @@
-"""Make AMPM Viewer's installer from the app `just build` made (run by
-`just installer`, which builds first).
+"""Make AMPM Viewer's installer from the app `just viewer build` made (run by
+`just viewer installer`, which builds first).
 
 - **Windows:** a setup made with Inno Setup 6.6+ from ``ampm-viewer.iss``:
   ``dist/ampm-viewer-v<version>-<arch>-setup.exe``. ISCC.exe is found on
@@ -62,7 +62,7 @@ def windows() -> Path:
     source = DIST / build_names.dist_name()
     exe = source / f"{build_names.EXE_NAME}.exe"
     if not exe.is_file():
-        fail(f"{exe} is missing: run `just build` first.")
+        fail(f"{exe} is missing: run `just viewer build` first.")
     out = DIST / f"{build_names.dist_name()}-setup.exe"
     nums = ".".join(str(n) for n in build_names.version_numbers())
     defines = {
@@ -86,7 +86,7 @@ def windows() -> Path:
 def macos() -> Path:
     app = DIST / f"{build_names.APP_NAME}.app"
     if not (app / "Contents" / "MacOS" / build_names.EXE_NAME).is_file():
-        fail(f"{app} is missing: run `just build` first.")
+        fail(f"{app} is missing: run `just viewer build` first.")
     identity = os.environ.get("AMPM_CODESIGN_IDENTITY") or "-"  # "-": ad hoc
     sign = ["codesign", "--force", "--deep", "--sign", identity]
     if identity != "-":
@@ -126,7 +126,7 @@ def main() -> None:
         out = macos()
     else:
         fail("installers are made on Windows (Inno Setup) or macOS (a disk "
-             "image); on Linux, run the folder `just build` makes.")
+             "image); on Linux, run the folder `just viewer build` makes.")
         return
     print(f"Installer: {out}")
 

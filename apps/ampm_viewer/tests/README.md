@@ -13,12 +13,12 @@ layers, 20 parts, with its parts CSV, STL and DHXML); another build will fail
 the checks that count its layers or parts.
 
 ```
-just test-app "C:\builds\JR299"                          # from the repo root
+just viewer test "C:\builds\JR299"                          # from anywhere in the repo
 uv run pytest apps/ampm_viewer/tests "--build=C:\builds\JR299"
-$env:AMPM_TEST_BUILD = "C:\builds\JR299"; just test-app   # PowerShell, via the environment
+$env:AMPM_TEST_BUILD = "C:\builds\JR299"; just viewer test   # PowerShell, via the environment
 ```
 
-`just test-app` runs several scenarios at once (pytest-xdist: `-n auto`):
+`just viewer test` runs several scenarios at once (pytest-xdist: `-n auto`):
 one per CPU core, at most 6, and one per 3 GB of memory (`plot_controls`
 keeps a dozen plots open and peaks near 3 GB). Pass `-n 2` (or any number)
 to choose. To run them one after another, as when following a

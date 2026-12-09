@@ -1,13 +1,13 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec for AMPM Viewer (build with `just build` / `just rebuild`;
-`just installer` builds it and then its setup).
+"""PyInstaller spec for AMPM Viewer (build with `just viewer build` / `just clean viewer build`;
+`just viewer installer` builds it and then its setup).
 
 Build on Windows (PowerShell): a Windows .exe must be built on Windows; a WSL
 build produces a Linux binary. From the repo root:
 
     just setup            # once: sync the venv (uv sync --all-packages)
-    just build            # runs: uv --directory apps/ampm_viewer run pyinstaller app.spec
-    just installer        # build, then the setup (installer/build_installer.py)
+    just viewer build            # runs: uv --directory apps/ampm_viewer run pyinstaller app.spec
+    just viewer installer        # build, then the setup (installer/build_installer.py)
 
 Output: a folder, apps/ampm_viewer/dist/ampm-viewer-v<version>-<arch>/ (for
 example ampm-viewer-v2.0.0-x64), holding "OHPAL AMPM Viewer.exe" and its
@@ -18,7 +18,7 @@ folder at every start. The version is __version__ and the architecture (x64
 or arm64) that of the Python running PyInstaller (see build_names.py). A
 DBSCAN job the app starts is the same .exe with --dbscan-job. Paths here are
 relative to this spec's folder (apps/ampm_viewer), which is where
-`just build` runs it.
+`just viewer build` runs it.
 """
 
 import sys

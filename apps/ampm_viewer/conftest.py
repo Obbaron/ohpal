@@ -2,7 +2,7 @@
 
 It lives here, at the app's root, because pytest only takes command-line
 options from conftest files it loads before reading the command line; this
-one is always loaded when running from this folder (``just test-app``).
+one is always loaded when running from this folder (``just viewer test``).
 """
 
 from __future__ import annotations

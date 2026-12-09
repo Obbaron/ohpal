@@ -19,7 +19,7 @@ on other builds.
 From the workspace root, with the environment synced (`just setup` / `uv sync --all-packages`):
 
 ```bash
-just run                  # uv run ampm-viewer
+just viewer run                  # uv run ampm-viewer
 # equivalently:
 uv run ampm-viewer
 python -m ampm_viewer   # if running inside an activated venv
@@ -52,11 +52,11 @@ The app is compiled with [PyInstaller](https://pyinstaller.org/), then packed
 into an installer:
 
 ```bash
-just build               # uv --directory apps/ampm_viewer run pyinstaller --noconfirm app.spec
-just installer           # build, then installer/build_installer.py
+just viewer build               # uv --directory apps/ampm_viewer run pyinstaller --noconfirm app.spec
+just viewer installer           # build, then installer/build_installer.py
 ```
 
-`just build` makes a folder, `apps/ampm_viewer/dist/ampm-viewer-v<version>-<arch>/`
+`just viewer build` makes a folder, `apps/ampm_viewer/dist/ampm-viewer-v<version>-<arch>/`
 (for example `ampm-viewer-v2.0.1-x64`; `arm64` when built with an Arm Python),
 holding `OHPAL AMPM Viewer.exe` and its `_internal` folder of libraries and data. It runs
 where it is. A folder starts in a fraction of the time the one-file .exe of 2.0.0 took,
@@ -64,7 +64,7 @@ which unpacked all of itself (about 550 MB) to a temporary folder at every start
 DBSCAN job the app starts is the same program run with `--dbscan-job`. On macOS the
 build also makes `dist/AMPM Viewer.app`.
 
-`just installer` then makes, beside it:
+`just viewer installer` then makes, beside it:
 
 - **Windows:** `ampm-viewer-v<version>-<arch>-setup.exe`, with
   [Inno Setup](https://jrsoftware.org/isinfo.php) 6.6 or later
@@ -109,7 +109,7 @@ that make the build work:
 
 - **`src/ampm_viewer/__main__.py`** is the entry script. PyInstaller runs it as
   `__main__`, outside the package, so it imports `ampm_viewer.shell.app` absolutely.
-- **`app.spec`** must be run from this directory (the `just build` recipe handles that via
+- **`app.spec`** must be run from this directory (the `just viewer build` recipe handles that via
   `uv --directory`); its paths are relative to `apps/ampm_viewer/`.
 - The lazily-imported pipeline (`ohpal.*`) is pulled in via `collect_submodules`, and the
   app's assets (icons, fonts, help) and VisPy's shaders via `collect_data_files`.
@@ -124,7 +124,7 @@ that make the build work:
 Apple silicon machines and attaches them to a draft release. Pushing a tag such as
 `v2.2.0` starts it. The tag must match `__version__`, or the run stops.
 
-**`just release 2.2.0`** (`release.py`) does the rest, from a branch whose work is
+**`just viewer release 2.2.0`** (`release.py`) does the rest, from a branch whose work is
 committed and pushed, with what changed listed under `## [Unreleased]` in the
 changelog:
 
@@ -142,10 +142,10 @@ changelog:
    asks whether to publish it. Without it, publish on the **Releases** page.
 
 Options: `--dry-run` shows the plan and changes nothing; `--yes` asks nothing;
-`--skip-tests`; `--no-main` leaves `main` alone. `just release-prep 2.2.0` only
-writes the files; `just release-publish 2.2.0` publishes a finished draft. If the
+`--skip-tests`; `--no-main` leaves `main` alone. `just viewer release-prep 2.2.0` only
+writes the files; `just viewer release-publish 2.2.0` publishes a finished draft. If the
 workflow fails, fix it, re-run it from the **Actions** tab, then
-`just release-publish`.
+`just viewer release-publish`.
 
 Colleagues then download from the release page, or from
 `https://github.com/Obbaron/ohpal/releases/latest`. In a private repository they need

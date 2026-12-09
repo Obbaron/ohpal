@@ -9,9 +9,9 @@ The design is `claude/datahub-setup-design.md` in the AMPM project. The build
 logic (no Qt) is `ohpal.ampm.datahub`.
 
 ```
-just run-datahub       # run it
-just test-datahub      # its tests (a fake input and output root: tests/tree.py)
-just build-datahub     # on Windows: dist/datahub-setup-v<version>/OHPAL DataHUB Setup.exe
+just datahub run       # run it
+just datahub test      # its tests (a fake input and output root: tests/tree.py)
+just datahub build     # on Windows: dist/datahub-setup-v<version>/OHPAL DataHUB Setup.exe
 ```
 
 A one-off tool: no installer or release. Copy the built folder to the AMPM PC

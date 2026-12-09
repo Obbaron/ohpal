@@ -52,39 +52,48 @@ uv run ampm-viewer          # launch the GUI
 Or with the task runner:
 
 ```bash
-just setup     # uv sync --all-packages
-just verify    # smoke-test the install and the ohpal namespace
-just run       # launch the AMPM Viewer GUI
+just setup        # uv sync --all-packages
+just verify       # smoke-test the install and the ohpal namespace
+just viewer run   # launch AMPM Viewer
 ```
 
 ## Tasks
 
-Run `just` to list available tasks:
+Run `just` to list them. The workspace's own are at the top level; each app's
+are in a module, `just viewer <task>` and `just datahub <task>` (their
+justfiles are in `apps/ampm_viewer` and `apps/datahub_setup`). Tasks can be
+chained: `just clean viewer build`. Needs just 1.31 or later (modules).
 
 | Task | What it does |
 | ------ | -------------- |
 | `setup` | sync the venv and install all workspace members (editable) |
 | `verify` | smoke-test Python version, imports, and the `ohpal` namespace |
-| `run` | launch the AMPM Viewer GUI |
-| `test` | run the library tests (`ohpal_core`, `ohpal_samples`, `ohpal_ampm`) |
-| `test-app` | run the app's GUI scenarios on a build folder: `just test-app "C:\builds\JR299"` (see [apps/ampm_viewer/tests](apps/ampm_viewer/tests/README.md)) |
-| `test-all` | `test`, then `test-app` |
-| `build` | compile the app from `apps/ampm_viewer/app.spec` (a folder: `OHPAL AMPM Viewer.exe` + `_internal`) |
-| `installer` | `build`, then the installer: a setup .exe on Windows (Inno Setup 6.6+), a .dmg on macOS (see [apps/ampm_viewer](apps/ampm_viewer/README.md#building-the-app-and-its-installers)) |
-| `release 2.2.0` | the whole release: checks, changelog, release notes, tests, commit, push, `main`, tag; then follows GitHub's installer build and offers to publish (see [Releasing on GitHub](apps/ampm_viewer/README.md#releasing-on-github)) |
-| `release-prep 2.2.0` | only the release files: version, changelog section, release notes |
-| `release-publish 2.2.0` | publish the draft GitHub release (needs `gh`) |
-| `clean` | remove caches and build artifacts |
-| `rebuild` | clean, then build |
+| `test` | the tests that need no build folder: the libraries (`ohpal_core`, `ohpal_samples`, `ohpal_ampm`) and DataHUB Setup |
+| `test-all "C:\builds\JR299"` | `test`, then the viewer's GUI scenarios on a build folder (or set `AMPM_TEST_BUILD`) |
+| `clean` | remove caches and both apps' build folders |
+| `templates` | a samples-template workbook for every build under `data` (into `data/templates`; both can be named) |
+| **AMPM Viewer** | |
+| `viewer run` | launch it |
+| `viewer test "C:\builds\JR299"` | its GUI scenarios on a build folder (see [apps/ampm_viewer/tests](apps/ampm_viewer/tests/README.md)) |
+| `viewer build` | compile it from `apps/ampm_viewer/app.spec` (a folder: `OHPAL AMPM Viewer.exe` + `_internal`) |
+| `viewer installer` | `viewer build`, then the installer: a setup .exe on Windows (Inno Setup 6.6+), a .dmg on macOS (see [apps/ampm_viewer](apps/ampm_viewer/README.md#building-the-app-and-its-installers)) |
+| `viewer help-images <folder>` | the help articles' pictures from a folder of screenshots |
+| `viewer release 2.2.0` | the whole release: checks, changelog, release notes, tests, commit, push, `main`, tag; then follows GitHub's installer build and offers to publish (see [Releasing on GitHub](apps/ampm_viewer/README.md#releasing-on-github)) |
+| `viewer release-prep 2.2.0` | only the release files: version, changelog section, release notes |
+| `viewer release-publish 2.2.0` | publish the draft GitHub release (needs `gh`) |
+| **OHPAL DataHUB Setup** | |
+| `datahub run` | launch it |
+| `datahub test` | its tests |
+| `datahub build` | compile it: `apps/datahub_setup/dist/datahub-setup-v<version>/` (no installer: copy the folder) |
 
 Releases (the Windows setup and macOS disk image on GitHub's Releases page) are built
 by GitHub Actions when a version tag is pushed: see
 [Releasing on GitHub](apps/ampm_viewer/README.md#releasing-on-github).
 
-`run`, `test`, and `verify` use the environment as-is (they assume you've run `setup`);
-`build` re-syncs first so binaries are never frozen against a stale environment. After
-changing a dependency or pulling a commit that touches a `pyproject.toml` / `uv.lock`,
-re-run `just setup` before trusting `test`/`run`.
+The `run` and `test` tasks and `verify` use the environment as-is (they assume
+you've run `setup`); the `build` tasks re-sync first so binaries are never frozen
+against a stale environment. After changing a dependency or pulling a commit that
+touches a `pyproject.toml` / `uv.lock`, re-run `just setup` before trusting them.
 
 ## Working without uv
 
