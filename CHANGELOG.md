@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-09
+
 Now named OHPAL AMPM Viewer. Builds open straight from OHPAL DataHUB Setup.
 Per-part plots, the Parts view and exports are much faster on builds with
 imported columns.
@@ -1015,7 +1017,8 @@ Initial release.
   `Ctrl+C` forces quit).
 - Documentation: GUI user guide (`docs/APP.md`), README, and pipeline docs.
 
-[Unreleased]: https://github.com/Obbaron/ohpal/compare/v2.5.0...HEAD
+[Unreleased]: https://github.com/Obbaron/ohpal/compare/v2.6.0...HEAD
+[2.6.0]: https://github.com/Obbaron/ohpal/compare/v2.5.0...v2.6.0
 [2.5.0]: https://github.com/Obbaron/ohpal/compare/v2.4.0...v2.5.0
 [2.4.0]: https://github.com/Obbaron/ohpal/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/Obbaron/ohpal/compare/v2.2.1...v2.3.0
