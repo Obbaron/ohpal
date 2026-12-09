@@ -31,6 +31,8 @@ _PALETTES = {
 # Colours outside the palette: (light, dark).
 _C = {
     "text": ("#1f2328", "#e6e6e6"), "muted": ("#6b7280", "#9aa1ab"),
+    # a build still printing: its whole row, greyed out (nothing to do yet)
+    "dim": ("#a3a9b1", "#6b7079"),
     "accent": ("#3b6ea5", "#3b82f6"), "track": ("#e5e7eb", "#3a3d42"),
     "border": ("#d7dbe0", "#45494e"), "drop_bg": ("#fafbfc", "#25272a"),
     "drop_line": ("#b9bfc7", "#5a5f66"), "badge_bg": ("#eceef1", "#3a3d42"),
@@ -40,7 +42,7 @@ _C = {
 }
 # Status pills: (text, fill) per scheme; and the progress bar colours.
 _PILL = {
-    "Printing": (("#6d28d9", "#ede9fe"), ("#c4b5fd", "#2e2650")),
+    "Printing": (("#9ca3af", "#f3f4f6"), ("#7a8089", "#2a2c30")),   # greyed out: not ready yet
     "Not set up": (("#4b5563", "#eceef1"), ("#c9ced5", "#3a3d42")),
     "Ready for DataHUB": (("#1d4ed8", "#dbeafe"), ("#93c5fd", "#1c3152")),
     "Exporting": (("#1d4ed8", "#dbeafe"), ("#93c5fd", "#1c3152")),
@@ -48,7 +50,7 @@ _PILL = {
     "Incomplete": (("#b91c1c", "#fee2e2"), ("#fca5a5", "#3f1a1a")),
     "Exported": (("#166534", "#dcfce7"), ("#86efac", "#143d24")),
 }
-BAR = {"Printing": "#8b5cf6", "Stalled": "#d97706", "Incomplete": "#dc2626", "Exported": "#16a34a"}
+BAR = {"Stalled": "#d97706", "Incomplete": "#dc2626", "Exported": "#16a34a"}
 
 C: dict[str, str] = {}
 PILL: dict[str, tuple[str, str]] = {}
@@ -113,6 +115,8 @@ def apply(app, scheme: str = "light") -> None:
 
 
 def bar_colour(status: str) -> str:
+    if status == "Printing":
+        return C.get("dim", "#a3a9b1")
     return BAR.get(status, C.get("accent", "#3b6ea5"))
 
 

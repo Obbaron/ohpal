@@ -12,7 +12,7 @@ from datahub_setup.model import CSV, JOB, MACHINE, STARTED, STATUS
 from ohpal.ampm import datahub as dh
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QGuiApplication
-from PyQt6.QtWidgets import QLabel, QPushButton
+from PyQt6.QtWidgets import QFrame, QLabel, QPushButton
 
 
 def rows(w, col=JOB):
@@ -43,7 +43,7 @@ def test_list(win):
     assert rows(w) == ["JR352", "JR351", "JR350", "JR349", "JR348", "JR347", "JR331", "JR299", "JR288"]
     assert set(rows(w, MACHINE)) == {"MAIN", "RBV"}
     machine = w.proxy.index(0, MACHINE)
-    assert machine.data(Qt.ItemDataRole.ToolTipRole) == "1QJ059"
+    assert machine.data(Qt.ItemDataRole.ToolTipRole) == "Serial number 1QJ059"
     assert dict(zip(rows(w), rows(w, CSV)))["JR349"] == "✗", "another build's CSV"
     badged = {j for j, b in zip(rows(w), (w.proxy.index(r, JOB).data(Qt.ItemDataRole.UserRole + 3)
                                           for r in range(w.proxy.rowCount()))) if b}
@@ -435,3 +435,122 @@ def test_name_column_resizable_and_fills(win, qapp):
     w.resize(w.width() - 400, w.height())
     qapp.processEvents()
     assert head.sectionSize(NAME) >= 80, "never below its minimum"
+
+
+def test_export_without_build_started(win, roots, qapp):
+    """DataHUB run into a folder without the BuildStarted file: found from its
+    log, shown with its real status and a warning; one click copies the file
+    in. The Output folder card: the name (its full path as the tooltip), the
+    buttons on the line below."""
+    from datetime import timedelta
+
+    import tree
+
+    w = win
+    b = next(x for x in w.model.builds if x.job == "JR351")
+    assert b.status == "Not set up"
+    o = Path(roots[1]) / "JR351 exported by hand"
+    o.mkdir()
+    tree.packets(o, range(1, 61))
+    now = b.info.start + timedelta(days=1)
+    tree.logs(o, range(1, 61), finished=True, started=now, last=now + timedelta(minutes=5),
+              source=str(b.input_dir))
+    w.rescan()
+    w.select(key(w, "JR351"))
+    b = w.current()
+    assert b.status == "Exported" and b.output_dir == o and b.no_build_started
+    assert b.badges[0].startswith("The output folder has no BuildStarted file")
+    card = next(c for c in w.panel.widget().findChildren(QFrame, "Step") if c.property("step_state") == "warn")
+    name = card.findChild(QLabel, "OutputName")
+    assert name.toolTip() == str(o)
+    copy_b, open_b = push(w, "CopyBuildStarted"), push(w, "OpenFolder")
+    assert "No BuildStarted file in it" not in texts(w), "the badge says it already"
+    assert not [x for x in w.panel.widget().findChildren(QPushButton) if x.objectName() == "OpenViewer"], \
+        "the viewer needs the BuildStarted file: not offered until it's copied in"
+    assert copy_b.mapTo(card, copy_b.rect().topLeft()).y() > name.mapTo(card, name.rect().topLeft()).y()
+
+    copy_b.click()
+    assert (o / b.info.path.name).is_file()
+    b = w.current()
+    assert not b.no_build_started and not b.badges
+    push(w, "OpenViewer")                                   # now offered
+    assert not [x for x in w.panel.widget().findChildren(QPushButton) if x.objectName() == "CopyBuildStarted"]
+    name, open_b = w.panel.widget().findChild(QLabel, "OutputName"), push(w, "OpenFolder")
+    assert name.toolTip() == str(o)
+    assert open_b.mapTo(w.panel.widget(), open_b.rect().topLeft()).y() > \
+        name.mapTo(w.panel.widget(), name.rect().topLeft()).y(), "Open folder on its own line"
+
+
+def test_tooltips(win):
+    """Headers say what each column is; cells say what's behind their value."""
+    from datahub_setup.model import COLS, DATASTORE, NAME, PACKETS, STL
+
+    w = win
+    tip = Qt.ItemDataRole.ToolTipRole
+    heads = [w.proxy.headerData(c, Qt.Orientation.Horizontal, tip) for c in range(len(COLS))]
+    assert all(heads) and heads[CSV].startswith("Laser parameter CSV exported from QuantAM")
+
+    def cell(job, col):
+        row = rows(w).index(job)
+        return w.proxy.index(row, col).data(tip)
+
+    assert cell("JR331", NAME) == "LNC_JR331_20260612.mtt", "the full .mtt name"
+    assert cell("JR331", JOB).startswith("Build data: ") and "\nOutput: " in cell("JR331", JOB)
+    assert cell("JR351", JOB).endswith("Output folder not made yet")
+    assert "JR299" in rows(w) and cell("JR299", JOB).endswith("The same build is in 2 build data folders")
+    assert cell("JR352", STATUS).startswith("Printing: layer 48 of 120")
+    assert cell("JR331", STATUS).startswith("DataHUB is exporting: 80 of 120 layers")
+    assert cell("JR347", STATUS) == ("Exported, but 7 layers have no packets: 12, 13, 40-44")
+    assert cell("JR347", PACKETS) == "53 of 60 layers exported as packet files\nNo packets for layers 12, 13, 40-44"
+    assert cell("JR352", PACKETS) == "48 of 120 layers printed so far"
+    assert cell("JR348", CSV).startswith("JR348_parts.csv\n") and cell("JR348", CSV).endswith("parts match the build")
+    assert "Parts CSV mismatch" in cell("JR349", CSV)
+    assert cell("JR351", CSV) == "No parts CSV in the output folder"
+    assert cell("JR348", STL) == "JR348_fullplate.stl"
+    assert cell("JR348", DATASTORE) == "Built in AMPM Viewer"
+    assert cell("JR347", DATASTORE).startswith("Not built yet")
+    assert cell("JR352", STARTED).startswith("Started ")
+
+
+def test_printing_greyed_out(win):
+    """A build still printing is greyed out across its row (nothing to do
+    yet), its pill and progress bar grey too; other rows keep their colours."""
+    from datahub_setup import theme
+    from datahub_setup.model import NAME
+
+    w = win
+    fg = Qt.ItemDataRole.ForegroundRole
+    row = rows(w).index("JR352")
+    dim = theme.C["dim"].lower()
+    for col in (JOB, STARTED, NAME, MACHINE, STATUS, CSV):
+        assert w.proxy.index(row, col).data(fg).name() == dim, col
+    other = rows(w).index("JR331")
+    assert w.proxy.index(other, NAME).data(fg) is None, "other rows: the normal text colour"
+    assert theme.bar_colour("Printing") == theme.C["dim"]
+    text, fill = theme.PILL["Printing"]
+    assert text != theme.PILL["Exporting"][0] and fill != theme.PILL["Exporting"][1]
+
+
+def test_viewer_step_title_is_the_button(win):
+    """Step 4: when the build can be opened, the button is the step's title
+    (one line, no title text besides it); until then, just the title."""
+    w = win
+
+    def step4():
+        return next(c for c in w.panel.widget().findChildren(QFrame, "Step")
+                    if "Open in AMPM Viewer" in " ".join(
+                        [x.text() for x in c.findChildren(QLabel)]
+                        + [x.text() for x in c.findChildren(QPushButton)]))
+
+    w.select(key(w, "JR348"))                       # Exported
+    card = step4()
+    assert [x.text() for x in card.findChildren(QPushButton)] == ["Open in AMPM Viewer"]
+    assert not [x for x in card.findChildren(QLabel) if x.text() == "Open in AMPM Viewer"]
+    w.select(key(w, "JR347"))                       # Incomplete: the button, and a note
+    card = step4()
+    assert card.findChildren(QPushButton) and "missing layers" in " ".join(
+        x.text() for x in card.findChildren(QLabel))
+    w.select(key(w, "JR351"))                       # Not set up: the title only
+    card = step4()
+    assert not card.findChildren(QPushButton)
+    assert [x.text() for x in card.findChildren(QLabel)][-1] == "Open in AMPM Viewer"

@@ -8,7 +8,7 @@ next keys. The clicks are kept (:attr:`SortProxy.chain`) and the comparison
 uses them all, so the order is the same after every refresh."""
 from __future__ import annotations
 
-from ohpal.ampm.datahub import STATUSES, Build
+from ohpal.ampm.datahub import STATUSES, Build, format_layers
 from PyQt6.QtCore import (
     QAbstractTableModel,
     QModelIndex,
@@ -28,6 +28,22 @@ SORT_ROLE = Qt.ItemDataRole.UserRole + 1
 BUILD_ROLE = Qt.ItemDataRole.UserRole + 2
 BADGE_ROLE = Qt.ItemDataRole.UserRole + 3
 TICK, CROSS, NONE = "✓", "✗", "-"
+
+# What each column is (its header's tooltip).
+HEADER_TIPS = [
+    "Job reference: the JR number in the build's .mtt file name",
+    "When the print started (startTime in the build's BuildStarted file)",
+    "The build's .mtt file name, without its job reference and date",
+    "The printer, by the names set in Settings",
+    ("Where the build is: Printing, Not set up, Ready for DataHUB, Exporting, "
+     "Stalled, Incomplete or Exported"),
+    ("Layers DataHUB has exported as packet files, of the layers printed "
+     "(while printing: the layers printed so far)"),
+    ("Laser parameter CSV exported from QuantAM, checked against the build's "
+     "part positions"),
+    "The build plate's STL exported from QuantAM, used by AMPM Viewer to mask the data",
+    "AMPM Viewer's DataStore: the build's data prepared once in the viewer for plotting",
+]
 
 
 def started_text(b: Build) -> str:
@@ -71,6 +87,8 @@ class BuildsModel(QAbstractTableModel):
             return COLS[section]
         if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.TextAlignmentRole:
             return int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.ToolTipRole:
+            return HEADER_TIPS[section]
         return None
 
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
@@ -90,6 +108,8 @@ class BuildsModel(QAbstractTableModel):
             return self._tip(b, c)
         if role == Qt.ItemDataRole.TextAlignmentRole and c in (CSV, STL, DATASTORE):
             return int(Qt.AlignmentFlag.AlignCenter)
+        if role == Qt.ItemDataRole.ForegroundRole and b.status == "Printing":
+            return QColor(theme.C["dim"])          # the whole row greyed out
         if role == Qt.ItemDataRole.ForegroundRole and c in (CSV, STL, DATASTORE):
             t = self._text(b, c)
             return QColor(theme.C["ok"] if t == TICK else theme.C["bad"] if t == CROSS else theme.C["muted"])
@@ -133,18 +153,77 @@ class BuildsModel(QAbstractTableModel):
         return self._text(b, c).lower()
 
     def _tip(self, b: Build, c: int) -> str | None:
-        if c == JOB and b.badges:
-            return "\n".join(b.badges)
+        """What lies behind a cell's value."""
+        e = b.export
+        if c == JOB:
+            lines = [f"Build data: {b.input_dir}" if b.input_dir is not None
+                     else "Build data folder not found",
+                     f"Output: {b.output_dir}" if b.output_dir is not None else "Output folder not made yet"]
+            return "\n".join(lines + ([""] + b.badges if b.badges else []))
+        if c == STARTED:
+            return b.info.start_local.strftime("Started %A %d %B %Y, %H:%M:%S")
         if c == NAME:
             tip = b.info.mtt or "(no .mtt name)"
             return tip if b.input_dir is not None else tip + "\nThe build data folder wasn't found."
         if c == MACHINE:
-            return b.info.serial
-        if c == CSV and b.csv_check is not None and not b.csv_check.ok:
-            return "Parts CSV mismatch: " + "; ".join(b.csv_check.problems)
-        if c == STL and b.export is not None and b.export.stl is not None:
-            return b.export.stl.name
+            return f"Serial number {b.info.serial}"
+        if c == STATUS:
+            return status_tip(b)
+        if c == PACKETS:
+            if b.status == "Printing":
+                return f"{b.done} of {b.total} layers printed so far"
+            tip = f"{b.done} of {b.total} layers exported as packet files"
+            if b.missing:
+                tip += f"\nNo packets for layer{'s' if len(b.missing) > 1 else ''} {format_layers(b.missing)}"
+            return tip
+        if c == CSV:
+            if e is None or e.parts_csv is None:
+                return "No parts CSV in the output folder"
+            k = b.csv_check
+            if k is None:
+                return e.parts_csv.name
+            if not k.ok:
+                return f"{e.parts_csv.name}\nParts CSV mismatch: " + "; ".join(k.problems)
+            return f"{e.parts_csv.name}\n{k.passed} of {k.total} parts match the build"
+        if c == STL:
+            if e is None or e.stl is None:
+                return "No STL in the output folder"
+            return e.stl.name + ("\nThe supports STL" if is_supports_stl(e.stl) else "")
+        if c == DATASTORE:
+            return ("Built in AMPM Viewer" if e is not None and e.datastore
+                    else "Not built yet: AMPM Viewer builds it when the build is opened there")
         return None
+
+
+def is_supports_stl(path) -> bool:
+    return path.stem.lower().endswith("_s")
+
+
+def status_tip(b: Build) -> str:
+    """The status, for this build, in a line or two."""
+    e = b.export
+    if b.status == "Printing":
+        return (f"Printing: layer {b.done} of {b.total}. DataHUB can export it once it "
+                "has finished printing.")
+    if b.status == "Not set up":
+        return "Printed. No output folder yet: make one in step 1."
+    if b.status == "Ready for DataHUB":
+        return "The output folder is ready; DataHUB hasn't started exporting into it."
+    if b.status == "Exporting":
+        left = f", about {max(1, round(b.eta.total_seconds() / 60))} min left" if b.eta else ""
+        return f"DataHUB is exporting: {b.done} of {b.total} layers{left}"
+    if b.status == "Stalled":
+        return "DataHUB has made no progress for a while." + (f"\n{b.stall_note}" if b.stall_note else "")
+    if b.status == "Incomplete":
+        n = len(b.missing)
+        return (f"Exported, but {n} layer{'s have' if n != 1 else ' has'} no packets: "
+                f"{format_layers(b.missing)}")
+    if b.status == "Exported":
+        when = ""
+        if e is not None and e.finished and e.last_update is not None:
+            when = e.last_update.astimezone().strftime(", finished %d %b %Y %H:%M")
+        return f"All {b.total} layers exported{when}"
+    return b.status
 
 
 class SortProxy(QSortFilterProxyModel):
@@ -237,7 +316,8 @@ class PacketsDelegate(QStyledItemDelegate):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         _selected_bg(p, opt)
         r = opt.rect.adjusted(8, 4, -10, -4)
-        p.setPen(QColor(theme.C["text"] if b.done else theme.C["muted"]))
+        dim = b.status == "Printing"
+        p.setPen(QColor(theme.C["dim"] if dim else theme.C["text"] if b.done else theme.C["muted"]))
         p.drawText(QRect(r.x(), r.y(), r.width(), r.height() - 6),
                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                    f"{b.done} / {b.total}" if b.done else f"- / {b.total}")
@@ -260,7 +340,9 @@ class TickDelegate(QStyledItemDelegate):
         p.save()
         _selected_bg(p, opt)
         p.setFont(_font(opt.font))
-        p.setPen(QColor(theme.C["ok"] if text == TICK else theme.C["bad"] if text == CROSS
+        b: Build = idx.data(BUILD_ROLE)
+        p.setPen(QColor(theme.C["dim"] if b is not None and b.status == "Printing"
+                        else theme.C["ok"] if text == TICK else theme.C["bad"] if text == CROSS
                         else theme.C["muted"]))
         p.drawText(opt.rect, Qt.AlignmentFlag.AlignCenter, text)
         p.restore()
@@ -272,11 +354,12 @@ class JobDelegate(QStyledItemDelegate):
     def paint(self, p, opt, idx) -> None:
         self.initStyleOption(opt, idx)
         text, badges = idx.data(), idx.data(BADGE_ROLE)
+        b: Build = idx.data(BUILD_ROLE)
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         _selected_bg(p, opt)
         p.setFont(_font(opt.font))
-        p.setPen(QColor(theme.C["text"]))
+        p.setPen(QColor(theme.C["dim"] if b is not None and b.status == "Printing" else theme.C["text"]))
         r = opt.rect.adjusted(8, 0, -4, 0)
         p.drawText(r, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
         if badges:

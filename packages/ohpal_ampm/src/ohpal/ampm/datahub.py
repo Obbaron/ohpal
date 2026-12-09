@@ -220,6 +220,80 @@ def find_build_files(root: str | Path) -> list[Path]:
     return out
 
 
+def _wrote_here(folder: Path, files, dirs) -> bool:
+    """Whether DataHUB has written to ``folder``: its logs or packet files, in
+    it or in a subfolder (where :func:`read_export` looks for them)."""
+    def ours(name: str) -> bool:
+        return name == STATUS_LOG or bool(_TOKENS_LOG_RE.match(name) or _PACKET_RE.match(name))
+
+    if any(ours(f) for f in files):
+        return True
+    for d in dirs:
+        try:
+            with os.scandir(folder / d) as it:
+                if any(ours(e.name) for e in it):
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def find_output_folders(root: str | Path) -> tuple[list[Path], list[Path]]:
+    """The output root's ``BuildStarted*.dhxml`` files (one per output folder,
+    as :func:`find_build_files`), and the folders DataHUB has written to that
+    have none: an export whose BuildStarted file was never copied in. Neither
+    kind of folder is searched further (their packets aren't listed)."""
+    started: list[Path] = []
+    bare: list[Path] = []
+    root = Path(root)
+    if not root.is_dir():
+        return started, bare
+    for here, dirs, files in os.walk(root, onerror=lambda _e: None):
+        names = sorted(f for f in files if is_build_started(f))
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        if names:
+            started.append(Path(here) / names[0])
+            dirs[:] = []
+        elif Path(here) != root and _wrote_here(Path(here), files, dirs):
+            bare.append(Path(here))
+            dirs[:] = []
+    return started, bare
+
+
+def export_source(folder: Path) -> str:
+    """The ``.DAT`` folder DataHUB exported ``folder`` from: the ``From <...>``
+    line of its newest timestamped log ('' when there's none). Reads only the
+    start of the log."""
+    newest: Path | None = None
+    for d in _log_dirs(folder):
+        try:
+            with os.scandir(d) as it:
+                for e in it:
+                    if _TOKENS_LOG_RE.match(e.name) and (newest is None or e.name > newest.name):
+                        newest = Path(e.path)
+        except OSError:
+            continue
+    if newest is None:
+        return ""
+    try:
+        with open(newest, encoding="utf-8", errors="replace") as fh:
+            for _ in range(50):
+                line = fh.readline()
+                if not line:
+                    break
+                msg = line.split("\t")[-1].strip()
+                if msg.startswith("From <"):
+                    return msg[6:].rstrip(">")
+    except OSError:
+        pass
+    return ""
+
+
+def _norm_path(p) -> str:
+    """For comparing paths written on Windows with paths found here."""
+    return str(p).replace("\\", "/").rstrip("/").lower()
+
+
 @dataclass
 class PrintState:
     """A ``.DAT`` folder: the layers printed so far and whether it has ended."""
@@ -409,6 +483,7 @@ class Build:
     eta: timedelta | None = None
     stall_note: str = ""
     csv_check: CsvCheck | None = None
+    no_build_started: bool = False          # output folder found from DataHUB's log, no .dhxml in it
 
     @property
     def key(self) -> tuple[str, str]:
@@ -450,7 +525,8 @@ def scan(input_root: str | Path, output_root: str | Path, *, stall_minutes: floa
         if info.identity not in builds:
             builds[info.identity] = Build(info=info, input_dir=f.parent, output_dir=None)
     seen_out: dict[tuple[str, str], int] = {}
-    for f in find_build_files(output_root):
+    started, bare = find_output_folders(output_root)
+    for f in started:
         try:
             info = read_build_started(f)
         except ValueError:
@@ -461,6 +537,13 @@ def scan(input_root: str | Path, output_root: str | Path, *, stall_minutes: floa
             builds[info.identity] = Build(info=info, input_dir=None, output_dir=f.parent)
         elif b.output_dir is None:
             b.output_dir = f.parent
+    for folder in bare:
+        b = match_bare_output(folder, builds.values())
+        if b is None:
+            continue    # (nothing ties it to a build: not listed)
+        seen_out[b.key] = seen_out.get(b.key, 0) + 1
+        if b.output_dir is None:
+            b.output_dir, b.no_build_started = folder, True
     out = []
     for key, b in builds.items():
         if seen_in.get(key, 0) > 1:
@@ -472,6 +555,40 @@ def scan(input_root: str | Path, output_root: str | Path, *, stall_minutes: floa
         out.append(b)
     out.sort(key=lambda b: b.info.start, reverse=True)
     return out
+
+
+def match_bare_output(folder: Path, builds) -> Build | None:
+    """The build an output folder without a BuildStarted file was exported
+    from: the ``.DAT`` folder named in DataHUB's log, by its full path, else by
+    its name alone (the roots may have moved), else, with no log to go by, the
+    build whose output folder would have this name. None when nothing fits,
+    or more than one build does."""
+    builds = [b for b in builds if b.input_dir is not None]
+    src = export_source(folder)
+    if src:
+        want = _norm_path(src)
+        hits = [b for b in builds if _norm_path(b.input_dir) == want]
+        if not hits:
+            name = want.rsplit("/", 1)[-1]
+            hits = [b for b in builds if b.input_dir.name.lower() == name]
+        if len(hits) == 1:
+            return hits[0]
+        if hits:
+            return None
+    hits = [b for b in builds if b.output_dir is None
+            and b.proposed_output_name().lower() == folder.name.lower()]
+    return hits[0] if len(hits) == 1 else None
+
+
+def copy_build_started(b: Build) -> Path:
+    """Copy the build's BuildStarted file into its output folder (DataHUB was
+    run into it without one). Returns the copy."""
+    if b.output_dir is None:
+        raise ValueError("The build has no output folder.")
+    dest = b.output_dir / b.info.path.name
+    shutil.copy2(b.info.path, dest)
+    b.no_build_started = False
+    return dest
 
 
 def refresh(b: Build, *, stall_minutes: float = 10, now: datetime | None = None,
@@ -487,6 +604,9 @@ def refresh(b: Build, *, stall_minutes: float = 10, now: datetime | None = None,
 
     if info.uneven:
         b.badges.append("Layer heights aren't evenly spaced")
+    if b.no_build_started and b.output_dir is not None:
+        b.badges.append("The output folder has no BuildStarted file: AMPM Viewer needs it "
+                        "for the part layout")
     # (No check of startTime against the layer files' time stamps: those come
     # from the machine's own clock, which is often hours out, 2026-12-09.)
     if p is not None and not p.printing and 0 < p.count < info.layers:

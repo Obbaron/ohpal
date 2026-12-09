@@ -66,7 +66,7 @@ def packets(o: Path, layers) -> Path:
 
 
 def logs(o: Path, layers, *, finished: bool, started: datetime, last: datetime,
-         age_s: float = 0.0, skipped=()) -> None:
+         age_s: float = 0.0, skipped=(), source: str = "D:\\AMPM\\build") -> None:
     def iso(t):
         return t.astimezone().isoformat(timespec="microseconds")
     lines = [f"{len(layers)}\t{iso(last)}\t{GUID}\tLayer: 0       \t[Processed       ]\tBuildStarted    \t<D:\\AMPM>"]
@@ -77,7 +77,7 @@ def logs(o: Path, layers, *, finished: bool, started: datetime, last: datetime,
         lines.append(f"Layer: {max(layers)}     \t[Processed       ]\tBuildEnded      \t<D:\\AMPM>")
     (o / "BuildTokens - Status.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
     tok = [f"0         \t{iso(started)}\t{GUID}\t{'*' * 64}",
-           f"1         \t{iso(started)}\t{GUID}\tFrom <D:\\AMPM\\build>",
+           f"1         \t{iso(started)}\t{GUID}\tFrom <{source}>",
            f"2         \t{iso(last)}\t{GUID}\tFound <D:\\AMPM\\build\\AMPM_1_L4.dat>"]
     if finished:
         tok.append(f"3         \t{iso(last)}\t{GUID}\tFinished")

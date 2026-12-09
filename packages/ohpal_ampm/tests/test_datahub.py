@@ -74,9 +74,10 @@ def status_log(folder: Path, layers, *, finished=False, when="2026-06-29T11:29:0
 
 
 def tokens_log(folder: Path, *, start="2026-06-29T10:46:46.0728826+01:00",
-               last="2026-06-29T11:29:07.6442053+01:00", finished=True):
+               last="2026-06-29T11:29:07.6442053+01:00", finished=True,
+               source="D:\\AMPM\\1QHY97\\LNC_JR331"):
     lines = [f"0         \t{start}\t{GUID}\t{'*' * 64}",
-             f"1         \t{start}\t{GUID}\tFrom <D:\\AMPM\\1QHY97\\LNC_JR331>",
+             f"1         \t{start}\t{GUID}\tFrom <{source}>",
              f"2         \t{last}\t{GUID}\tFound <D:\\AMPM\\x\\AMPM_1_L4.dat>"]
     if finished:
         lines += [f"3         \t{last}\t{GUID}\tFinished"]
@@ -240,6 +241,80 @@ def test_matched_by_identity_not_by_name(tmp_path):
     packets(o, range(1, 11))
     b = one(tmp_path / "in", tmp_path / "out", now=NOW)
     assert b.output_dir == o and b.status == "Exported"
+
+
+# ---------------------------------------------- exported, no BuildStarted in it
+def bare_output(root: Path, name: str, *, source=None, layers=range(1, 11)) -> Path:
+    """An output folder DataHUB exported into without the BuildStarted file."""
+    o = root / name
+    o.mkdir(parents=True)
+    if source is not None:
+        status_log(o, list(layers), finished=True)
+        tokens_log(o, source=source)
+    packets(o, layers)
+    return o
+
+
+def test_export_without_build_started_found_from_its_log(tmp_path):
+    d = dat_build(tmp_path / "in")
+    o = bare_output(tmp_path / "out", "JR331 export", source=str(d))
+    assert dh.find_output_folders(tmp_path / "out") == ([], [o])
+    assert dh.export_source(o) == str(d)
+    b = one(tmp_path / "in", tmp_path / "out", now=NOW)
+    assert b.output_dir == o and b.no_build_started and (b.status, b.done) == ("Exported", 10)
+    assert b.badges == [("The output folder has no BuildStarted file: AMPM Viewer needs it "
+                         "for the part layout")]
+    copy = dh.copy_build_started(b)
+    assert copy.parent == o and copy.name == b.info.path.name and not b.no_build_started
+    b = one(tmp_path / "in", tmp_path / "out", now=NOW)
+    assert b.output_dir == o and not b.no_build_started and b.badges == []
+
+
+def test_matched_by_the_dat_folder_name_when_the_roots_moved(tmp_path):
+    d = dat_build(tmp_path / "in")
+    o = bare_output(tmp_path / "out", "anything", source="D:\\AMPM\\1QHY97\\" + d.name.upper())
+    b = one(tmp_path / "in", tmp_path / "out", now=NOW)
+    assert b.output_dir == o and b.no_build_started
+
+
+def test_no_log_matched_only_by_the_expected_name(tmp_path):
+    d = dat_build(tmp_path / "in")
+    other = bare_output(tmp_path / "out", "JR331 by hand")             # no log, other name
+    b = one(tmp_path / "in", tmp_path / "out", now=NOW)
+    assert b.output_dir is None and b.status == "Not set up", "not guessed"
+    other.rename(tmp_path / "out" / b.proposed_output_name())
+    b = one(tmp_path / "in", tmp_path / "out", now=NOW)
+    assert b.output_dir.name == "JR331_20260612_LNC" and b.no_build_started
+    assert d == b.input_dir
+
+
+def test_not_guessed_when_two_builds_fit(tmp_path):
+    a = dat_build(tmp_path / "in", folder="1QHY97/same_name")
+    dat_build(tmp_path / "in", folder="1QJ059/same_name", serial="1QJ059")
+    bare_output(tmp_path / "out", "x", source="E:\\elsewhere\\same_name")
+    builds = dh.scan(tmp_path / "in", tmp_path / "out", now=NOW)
+    assert len(builds) == 2 and all(b.output_dir is None for b in builds)
+    assert a.name == "same_name"
+
+
+def test_beside_a_proper_output_folder(tmp_path):
+    d = dat_build(tmp_path / "in")
+    o = output(tmp_path / "out", d)
+    packets(o, range(1, 11))
+    bare_output(tmp_path / "out", "JR331 again", source=str(d))
+    b = one(tmp_path / "in", tmp_path / "out", now=NOW)
+    assert b.output_dir == o and not b.no_build_started
+    assert b.badges == ["The same build has 2 output folders"]
+
+
+def test_unmatched_export_not_listed_and_not_walked(tmp_path):
+    dat_build(tmp_path / "in")
+    o = bare_output(tmp_path / "out", "mystery", source="D:\\AMPM\\gone\\nothing")
+    deeper = o / "[3] Export Packets" / "nested"
+    dhxml(deeper)                         # inside an export: not searched
+    assert dh.find_output_folders(tmp_path / "out") == ([], [o])
+    b = one(tmp_path / "in", tmp_path / "out", now=NOW)
+    assert b.output_dir is None
 
 
 def test_badges(tmp_path):

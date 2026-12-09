@@ -95,8 +95,10 @@ def progress(done: int, total: int, colour: str) -> QProgressBar:
     return bar
 
 
-def step_card(n: int, title: str, state: str, body: QWidget | None = None) -> QFrame:
-    """A numbered step: done / current / waiting / optional / warn / bad."""
+def step_card(n: int, title: str, state: str, body: QWidget | None = None,
+              head: QWidget | None = None) -> QFrame:
+    """A numbered step: done / current / waiting / optional / warn / bad.
+    ``head`` (a button, say) takes the title's place."""
     C = theme.C
     card = QFrame()
     card.setObjectName("Step")
@@ -112,12 +114,15 @@ def step_card(n: int, title: str, state: str, body: QWidget | None = None) -> QF
               "warn": (C["warn"], C["warn_bg"]), "bad": (C["bad"], C["bad_bg"])}.get(
         state, (C["muted"], C["badge_bg"]))
     mark.setStyleSheet(f"background:{bg}; color:{fg}; border-radius:13px; font-weight:600;")
-    lay.addWidget(mark, 0, Qt.AlignmentFlag.AlignTop)
+    # Beside a lone button the number sits level with it; else at the top.
+    lay.addWidget(mark, 0, Qt.AlignmentFlag.AlignVCenter if head is not None and body is None
+                  else Qt.AlignmentFlag.AlignTop)
     col = QVBoxLayout()
     col.setSpacing(6)
-    head = QLabel(title)
-    head.setStyleSheet("font-size: 14px; font-weight: 600;"
-                       + (f"color: {C['muted']};" if state == "waiting" else ""))
+    if head is None:
+        head = QLabel(title)
+        head.setStyleSheet("font-size: 14px; font-weight: 600;"
+                           + (f"color: {C['muted']};" if state == "waiting" else ""))
     col.addWidget(head)
     if body is not None:
         col.addWidget(body)
@@ -150,6 +155,7 @@ class DetailPanel(QScrollArea):
     generator = pyqtSignal()
     monitor = pyqtSignal()
     open_folder = pyqtSignal()
+    copy_started = pyqtSignal()         # copy the BuildStarted file into the output folder
     open_log = pyqtSignal()
     viewer = pyqtSignal()
     browse = pyqtSignal()
@@ -237,11 +243,24 @@ class DetailPanel(QScrollArea):
         steps = []
         # 1. Output folder
         if b.output_dir is not None:
-            open_b = button("Open folder", icon="folder")
-            open_b.clicked.connect(self.open_folder)
+            # The name, its full path as its tooltip; the buttons on their own line.
             name = QLabel(f"<b>{b.output_dir.name}</b>")
+            name.setObjectName("OutputName")
+            name.setToolTip(str(b.output_dir))
+            name.setWordWrap(True)
             name.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            steps.append(step_card(1, "Output folder", "done", row(name, open_b)))
+            open_b = button("Open folder", icon="folder")
+            open_b.setObjectName("OpenFolder")
+            open_b.clicked.connect(self.open_folder)
+            if b.no_build_started:
+                copy_b = button("Copy BuildStarted file", primary=True)
+                copy_b.setObjectName("CopyBuildStarted")
+                copy_b.setToolTip(f"Copy {b.info.path.name} from the build data folder into "
+                                  "this output folder")
+                copy_b.clicked.connect(self.copy_started)
+                steps.append(step_card(1, "Output folder", "warn", vbox(name, row(copy_b, open_b))))
+            else:
+                steps.append(step_card(1, "Output folder", "done", vbox(name, row(open_b))))
         else:
             self.name_edit = QLineEdit(keep_name or b.proposed_output_name())
             self.name_edit.setObjectName("FolderName")
@@ -263,14 +282,18 @@ class DetailPanel(QScrollArea):
                                    callout("bad", *refused) if refused else None))
         else:
             steps.append(self._quantam_step(b))
-        # 4. AMPM Viewer
-        if b.status in ("Exported", "Incomplete"):
+        # 4. AMPM Viewer: when the build can be opened, the step's title is the
+        # button itself (a big one); until then, the plain title. Not without
+        # the BuildStarted file: the viewer needs it (step 1 copies it in).
+        if b.status in ("Exported", "Incomplete") and not b.no_build_started:
             open_v = button("Open in AMPM Viewer", primary=True)
             open_v.setObjectName("OpenViewer")
+            open_v.setMinimumHeight(38)
+            open_v.setStyleSheet("font-size: 14px;")
             open_v.clicked.connect(self.viewer)
-            note = ([_muted(f"Opens without the {len(b.missing)} missing layers.")]
-                    if b.status == "Incomplete" else [])
-            steps.append(step_card(4, "Open in AMPM Viewer", "current", vbox(*note, row(open_v))))
+            note = (_muted(f"Opens without the {len(b.missing)} missing layers.")
+                    if b.status == "Incomplete" else None)
+            steps.append(step_card(4, "Open in AMPM Viewer", "current", note, head=open_v))
         else:
             steps.append(step_card(4, "Open in AMPM Viewer", "waiting"))   # not reached yet
         return steps

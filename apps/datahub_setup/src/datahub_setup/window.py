@@ -279,6 +279,7 @@ class MainWindow(QMainWindow):
         self.panel.monitor.connect(lambda: self._launch("monitor", "DataHUB Monitor"))
         self.panel.viewer.connect(self.open_viewer)
         self.panel.open_folder.connect(self.open_folder)
+        self.panel.copy_started.connect(self.copy_build_started)
         self.panel.open_log.connect(self.open_log)
         self.panel.browse.connect(self.browse_files)
         self.panel.dropped.connect(lambda files: self.add_files(self.current(), files))
@@ -493,6 +494,21 @@ class MainWindow(QMainWindow):
         b = self._rerun(b)
         if b.status != "Printing":
             self.show_paths()
+
+    def copy_build_started(self) -> None:
+        """Put the build's BuildStarted file into an output folder DataHUB was
+        run into without it (AMPM Viewer needs it for the part layout)."""
+        b = self.current()
+        if b is None or b.output_dir is None or not b.no_build_started:
+            return
+        b = copy.copy(b)
+        try:
+            dest = dh.copy_build_started(b)
+        except (OSError, ValueError) as exc:
+            chrome.tell(self, "Output folder", f"The BuildStarted file couldn't be copied: {exc}")
+            return
+        self._rerun(b)
+        self.statusBar().showMessage(f"Copied {dest.name} into {b.output_dir.name}.", 8000)
 
     def show_paths(self) -> None:
         b = self.current()
