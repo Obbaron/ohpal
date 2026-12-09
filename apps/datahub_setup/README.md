@@ -20,10 +20,13 @@ installed, machine names) are shared by everyone on the PC:
 `%PROGRAMDATA%\OHPAL\DataHUB Setup\settings.json`.
 
 **Open in AMPM Viewer** starts AMPM Viewer with the build's output folder on
-its command line (it needs a viewer newer than 2.5.0; 2.5.0 opens empty).
+its command line. Only AMPM Viewer 2.6.0 or later can open it, so that's all
+it starts: it reads the program's version from its file properties and says
+so instead of starting an older one (which would open with nothing loaded).
 With AMPM Viewer left blank in Settings, it uses the viewer installed for
-whoever is signed in (the viewer's setup installs per user): the folder
-Windows lists it under, else `%LOCALAPPDATA%\Programs\AMPM Viewer`.
+whoever is signed in (the viewer's setup installs per user): `OHPAL AMPM
+Viewer.exe` in the folder Windows lists it under, else in
+`%LOCALAPPDATA%\Programs\AMPM Viewer`.
 
 The icon (`src/datahub_setup/assets/datahub-setup.ico`, also the `.exe`'s) is
 drawn by `icon/make_icon.py` in AMPM Viewer's icon style: the viewer's layers

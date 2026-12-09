@@ -469,9 +469,17 @@ class MainWindow(QMainWindow):
         if not program and which == "viewer":
             program = settings_mod.installed_viewer()
         if not program or not Path(program).exists():
-            QMessageBox.information(self, label, f"{label} wasn't found. Set where it is installed in Settings.")
+            need = (f" {'.'.join(map(str, settings_mod.MIN_VIEWER))} or later"
+                    if which == "viewer" else "")
+            QMessageBox.information(self, label, f"{label}{need} wasn't found. Install it, "
+                                    "or set where it is installed in Settings.")
             self.open_settings()
             return
+        if which == "viewer":
+            problem = settings_mod.viewer_problem(program)
+            if problem:
+                QMessageBox.information(self, label, problem)
+                return
         if not launch.start(program, args or []):
             QMessageBox.warning(self, label, f"{label} didn't start ({program}).")
 

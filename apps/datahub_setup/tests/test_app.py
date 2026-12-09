@@ -238,8 +238,11 @@ def test_installed_viewer(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "winreg", None)     # no registry: ImportError
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     assert sm.installed_viewer() == ""
-    exe = tmp_path / "Programs" / "AMPM Viewer" / sm.VIEWER_EXE
-    exe.parent.mkdir(parents=True)
+    folder = tmp_path / "Programs" / "AMPM Viewer"
+    folder.mkdir(parents=True)
+    (folder / "AMPM Viewer.exe").write_bytes(b"")     # 2.5.0 and earlier: not used
+    assert sm.installed_viewer() == ""
+    exe = folder / "OHPAL AMPM Viewer.exe"            # 2.6.0 on
     exe.write_bytes(b"")
     assert sm.installed_viewer() == str(exe)
     monkeypatch.setattr(sm.sys, "platform", "linux")
@@ -256,7 +259,8 @@ def test_open_in_viewer(win, tmp_path, monkeypatch):
     w = win
     started = []
     monkeypatch.setattr(launch, "start", lambda program, args: started.append((program, args)) or True)
-    exe = tmp_path / "AMPM Viewer.exe"
+    monkeypatch.setattr(sm, "file_version", lambda path: (2, 6, 0, 0))
+    exe = tmp_path / "OHPAL AMPM Viewer.exe"
     exe.write_bytes(b"")
     monkeypatch.setattr(sm, "installed_viewer", lambda: str(exe))
     w.select(key(w, "JR348"))
@@ -310,3 +314,38 @@ def test_icon(qapp):
     assert datahub_setup.ICON.is_file()
     sizes = {s.width() for s in QIcon(str(datahub_setup.ICON)).availableSizes()}
     assert sizes == {16, 32, 48, 64, 128, 256}, sizes
+
+
+def test_viewer_must_be_2_6(win, tmp_path, monkeypatch):
+    """Only AMPM Viewer 2.6.0 or later is started (older ones ignore the build
+    folder and open with nothing loaded). Its version comes from the file; on
+    Windows a program without one is refused."""
+    from unittest import mock
+
+    from datahub_setup import launch
+
+    w = win
+    started = []
+    monkeypatch.setattr(launch, "start", lambda program, args: started.append(program) or True)
+    exe = tmp_path / "OHPAL AMPM Viewer.exe"
+    exe.write_bytes(b"")
+    w.settings.viewer = str(exe)
+    w.select(key(w, "JR348"))
+    version = {"v": (2, 5, 0, 0)}
+    monkeypatch.setattr(sm, "file_version", lambda path: version["v"])
+
+    with mock.patch("datahub_setup.window.QMessageBox.information") as info:
+        push(w, "OpenViewer").click()
+    assert not started and "AMPM Viewer 2.5.0 can't open builds" in info.call_args[0][2]
+    assert "2.6.0 or later" in info.call_args[0][2]
+
+    for ok in ((2, 6, 0, 0), (2, 6, 1, 0), (3, 0, 0, 0)):
+        version["v"] = ok
+        push(w, "OpenViewer").click()
+    assert started == [str(exe)] * 3
+
+    version["v"] = None                          # no version in the file
+    monkeypatch.setattr(sm.sys, "platform", "win32")
+    assert "has no version number" in sm.viewer_problem(str(exe))
+    monkeypatch.setattr(sm.sys, "platform", "linux")
+    assert sm.viewer_problem(str(exe)) is None, "off Windows (development) it's let through"

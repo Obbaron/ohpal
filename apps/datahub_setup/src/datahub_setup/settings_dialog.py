@@ -39,7 +39,7 @@ class SettingsDialog(QDialog):
         self.viewer = self._path(form, "AMPM Viewer", s.viewer)
         found = installed_viewer()
         self.viewer.setPlaceholderText(f"Found: {found}" if found
-                                       else "Found on its own once it's installed")
+                                       else "Found on its own once 2.6.0 or later is installed")
         self.stall = QSpinBox()
         self.stall.setRange(1, 24 * 60)
         self.stall.setSuffix(" min without progress")

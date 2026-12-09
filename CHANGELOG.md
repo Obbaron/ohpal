@@ -8,10 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Now named OHPAL AMPM Viewer. Builds open straight from OHPAL DataHUB Setup.
+Per-part plots, the Parts view and exports are much faster on builds with
+imported columns.
+
 ### Added
 
 - **Opening a build from OHPAL DataHUB Setup.** Its **Open in AMPM Viewer**
-  starts the app with the build's folder on the command line (`"AMPM
+  starts the app with the build's folder on the command line (`"OHPAL AMPM
   Viewer.exe" <build folder>`), and the build opens without the folder
   picker: on the Data tab if it has a DataStore, otherwise on the DataStore
   setup page. An AMPM Viewer already open takes the build when it has
@@ -19,13 +23,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with another build open, the build opens in a new window and the work
   there is left alone.
 
-### Fixed
-
-- **Open asked twice** whether to create a DataStore for a build without
-  one. It asks once.
-
 ### Changed
 
+- **Now "OHPAL AMPM Viewer"**, like OHPAL DataHUB Setup: the program
+  (`OHPAL AMPM Viewer.exe`), the Start menu and desktop shortcuts, and the
+  window's title. The setup removes the old `AMPM Viewer.exe` and its
+  shortcuts when it upgrades; the install folder and settings stay where they
+  are. A taskbar pin of an earlier version points at the old program: unpin
+  it and pin the app again.
 - **Faster per-part plots, Parts view and exports on builds with imported
   columns.** A pass over every row now works out only the imported and
   calculated columns it reads (a Mean ± SD of melt pool skips the build's
@@ -33,6 +38,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of once per row, all of a build's imports in one go. On JR299 a
   Mean ± SD plot's pass went from 2.2 s to 0.25 s; matching 16 imported
   columns to a layer went from 0.35 s to 0.02 s. The numbers are the same.
+
+### Fixed
+
+- **Open asked twice** whether to create a DataStore for a build without
+  one. It asks once.
 
 ## [2.5.0] - 2026-11-30
 

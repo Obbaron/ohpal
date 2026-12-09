@@ -6,8 +6,10 @@
   (PyInstaller builds for it, so an x64 Python on an Arm PC makes an x64 app).
 - ``dist_name()``: ``ampm-viewer-v<version>-<arch>``, the build's folder in
   ``dist`` and the stem of its setup file (``...-setup.exe``).
-- ``EXE_NAME``: the program inside the folder, ``AMPM Viewer(.exe)``. It
-  carries no version, so shortcuts and taskbar pins survive an upgrade.
+- ``EXE_NAME``: the program inside the folder, ``OHPAL AMPM Viewer(.exe)``
+  (``AMPM Viewer`` up to 2.5.0; the setup removes that one), named like OHPAL
+  DataHUB Setup's. It carries no version, so shortcuts and taskbar pins
+  survive an upgrade.
 
 No imports beyond the standard library: PyInstaller runs the spec in the
 build environment and the installer script may run outside it.
@@ -20,7 +22,7 @@ import sysconfig
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent          # apps/ampm_viewer
-EXE_NAME = "AMPM Viewer"
+EXE_NAME = "OHPAL AMPM Viewer"
 APP_NAME = "AMPM Viewer"
 PUBLISHER = "Oliver H. Page"
 

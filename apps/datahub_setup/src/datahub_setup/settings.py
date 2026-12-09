@@ -29,16 +29,20 @@ class Settings:
 # AMPM Viewer's Windows setup (apps/ampm_viewer/installer/ampm-viewer.iss):
 # its AppId, which never changes, and the program it installs.
 VIEWER_APP_ID = "{9A17E715-545F-4475-BA2B-AF543A030839}"
-VIEWER_EXE = "AMPM Viewer.exe"
+VIEWER_EXE = "OHPAL AMPM Viewer.exe"
+# The first version that opens a build folder given on its command line (older
+# ones open with nothing loaded), and the first named OHPAL AMPM Viewer.
+MIN_VIEWER = (2, 6, 0)
 
 
 def installed_viewer() -> str:
     """AMPM Viewer as its setup installed it for the user running this app
     (it installs per user): the folder Windows lists for it under installed
-    programs, else the setup's default folder. '' when it isn't there."""
+    programs, else the setup's default folder. '' when it isn't there,
+    which includes versions before 2.6.0 (named AMPM Viewer.exe)."""
     if sys.platform != "win32":
         return ""
-    found: list[Path] = []
+    folders: list[Path] = []
     try:
         import winreg
 
@@ -47,15 +51,72 @@ def installed_viewer() -> str:
             try:
                 with winreg.OpenKey(hive, key) as k:
                     where, _kind = winreg.QueryValueEx(k, "InstallLocation")
-                found.append(Path(where) / VIEWER_EXE)
+                folders.append(Path(where))
             except OSError:
                 pass
     except ImportError:
         pass
     local = os.environ.get("LOCALAPPDATA")
     if local:
-        found.append(Path(local) / "Programs" / "AMPM Viewer" / VIEWER_EXE)
-    return next((str(p) for p in found if p.is_file()), "")
+        folders.append(Path(local) / "Programs" / "AMPM Viewer")
+    return next((str(f / VIEWER_EXE) for f in folders if (f / VIEWER_EXE).is_file()), "")
+
+
+def file_version(path) -> tuple[int, ...] | None:
+    """A Windows program's version from its file properties (the viewer's
+    build writes its version there: 2.6.0 is 2.6.0.0). None off Windows or
+    when the file has none."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    class FixedFileInfo(ctypes.Structure):     # the start of VS_FIXEDFILEINFO
+        _fields_ = [("signature", ctypes.c_uint32), ("struc_version", ctypes.c_uint32),
+                    ("file_version_ms", ctypes.c_uint32), ("file_version_ls", ctypes.c_uint32)]
+
+    api = ctypes.WinDLL("version")
+    api.GetFileVersionInfoSizeW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.DWORD)]
+    api.GetFileVersionInfoSizeW.restype = wintypes.DWORD
+    api.GetFileVersionInfoW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p]
+    api.GetFileVersionInfoW.restype = wintypes.BOOL
+    api.VerQueryValueW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR,
+                                   ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.UINT)]
+    api.VerQueryValueW.restype = wintypes.BOOL
+    size = api.GetFileVersionInfoSizeW(str(path), None)
+    if not size:
+        return None
+    data = ctypes.create_string_buffer(size)
+    if not api.GetFileVersionInfoW(str(path), 0, size, data):
+        return None
+    info, length = ctypes.c_void_p(), wintypes.UINT()
+    if not api.VerQueryValueW(data, "\\", ctypes.byref(info), ctypes.byref(length)) or \
+            length.value < ctypes.sizeof(FixedFileInfo):
+        return None
+    fixed = ctypes.cast(info, ctypes.POINTER(FixedFileInfo)).contents
+    if fixed.signature != 0xFEEF04BD:
+        return None
+    ms, ls = fixed.file_version_ms, fixed.file_version_ls
+    return (ms >> 16, ms & 0xFFFF, ls >> 16, ls & 0xFFFF)
+
+
+def viewer_problem(program: str) -> str | None:
+    """Why ``program`` can't open builds from this app, or None when it can:
+    it must be AMPM Viewer 2.6.0 or later. Its version is read from the file;
+    on Windows a program without one is refused too. (Off Windows, where the
+    app is only run for development, an unreadable version is let through.)"""
+    need = ".".join(map(str, MIN_VIEWER))
+    version = file_version(program)
+    if version is None:
+        if sys.platform != "win32":
+            return None
+        return (f"{program} isn't AMPM Viewer {need} or later (it has no version "
+                f"number). Set the viewer in Settings.")
+    if version[:3] < MIN_VIEWER:
+        have = ".".join(map(str, version[:3]))
+        return (f"AMPM Viewer {have} can't open builds from DataHUB Setup: it needs "
+                f"{need} or later. Install the latest AMPM Viewer.")
+    return None
 
 
 def path() -> Path:

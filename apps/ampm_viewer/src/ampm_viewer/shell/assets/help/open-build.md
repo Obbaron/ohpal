@@ -48,7 +48,7 @@ there. If another build is open, it opens in a new window, so your work stays
 as it is.
 
 It starts the app with the build's folder on its command line, so a shortcut
-or a script can do the same: `"AMPM Viewer.exe" "D:\builds\JR331_20260612_LNC"`.
+or a script can do the same: `"OHPAL AMPM Viewer.exe" "D:\builds\JR331_20260612_LNC"`.
 
 ## Info and Close
 

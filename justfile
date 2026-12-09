@@ -46,7 +46,7 @@ test-app build=env_var_or_default("AMPM_TEST_BUILD", ""):
 # library tests, then the GUI scenarios
 test-all build=env_var_or_default("AMPM_TEST_BUILD", ""): test (test-app build)
 
-# compile the app from app.spec: dist/ampm-viewer-v<version>-<arch>/ (AMPM Viewer.exe + _internal; on macOS also dist/AMPM Viewer.app)
+# compile the app from app.spec: dist/ampm-viewer-v<version>-<arch>/ (OHPAL AMPM Viewer.exe + _internal; on macOS also dist/AMPM Viewer.app)
 build:
     uv --directory {{app_dir}} run pyinstaller --noconfirm app.spec
 

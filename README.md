@@ -69,7 +69,7 @@ Run `just` to list available tasks:
 | `test` | run the library tests (`ohpal_core`, `ohpal_samples`, `ohpal_ampm`) |
 | `test-app` | run the app's GUI scenarios on a build folder: `just test-app "C:\builds\JR299"` (see [apps/ampm_viewer/tests](apps/ampm_viewer/tests/README.md)) |
 | `test-all` | `test`, then `test-app` |
-| `build` | compile the app from `apps/ampm_viewer/app.spec` (a folder: `AMPM Viewer.exe` + `_internal`) |
+| `build` | compile the app from `apps/ampm_viewer/app.spec` (a folder: `OHPAL AMPM Viewer.exe` + `_internal`) |
 | `installer` | `build`, then the installer: a setup .exe on Windows (Inno Setup 6.6+), a .dmg on macOS (see [apps/ampm_viewer](apps/ampm_viewer/README.md#building-the-app-and-its-installers)) |
 | `release 2.2.0` | the whole release: checks, changelog, release notes, tests, commit, push, `main`, tag; then follows GitHub's installer build and offers to publish (see [Releasing on GitHub](apps/ampm_viewer/README.md#releasing-on-github)) |
 | `release-prep 2.2.0` | only the release files: version, changelog section, release notes |

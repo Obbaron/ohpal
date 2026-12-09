@@ -1,5 +1,5 @@
 """Opening a build folder named on the command line, as OHPAL DataHUB Setup's
-"Open in AMPM Viewer" does (``AMPM Viewer.exe <build folder>``).
+"Open in AMPM Viewer" does (``OHPAL AMPM Viewer.exe <build folder>``).
 
 - No copy running: the new one opens the build itself. A build with a
   DataStore opens on its data; one without goes straight to the setup page,

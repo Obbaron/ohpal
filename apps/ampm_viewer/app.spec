@@ -10,7 +10,7 @@ build produces a Linux binary. From the repo root:
     just installer        # build, then the setup (installer/build_installer.py)
 
 Output: a folder, apps/ampm_viewer/dist/ampm-viewer-v<version>-<arch>/ (for
-example ampm-viewer-v2.0.0-x64), holding "AMPM Viewer.exe" and its
+example ampm-viewer-v2.0.0-x64), holding "OHPAL AMPM Viewer.exe" and its
 _internal folder of libraries and data. The folder is what the installer
 installs; it can also be run where it is. A folder starts much faster than a
 one-file .exe, which unpacked all of itself (about 550 MB) to a temporary

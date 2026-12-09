@@ -71,6 +71,12 @@ Name: "assocplot"; Description: "Open plot library files (.ampmplot) with AMPM V
 [InstallDelete]
 ; An upgrade starts from a clean program folder (the user's data is elsewhere).
 Type: filesandordirs; Name: "{app}\_internal"
+; The program was "AMPM Viewer.exe" up to 2.5.0: without its _internal it can't
+; start, so it goes too.
+Type: files; Name: "{app}\AMPM Viewer.exe"
+; So were the shortcuts: "OHPAL AMPM Viewer" replaces them.
+Type: files; Name: "{autoprograms}\AMPM Viewer.lnk"
+Type: files; Name: "{autodesktop}\AMPM Viewer.lnk"
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -78,8 +84,8 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs 
 [Icons]
 ; The AppUserModelID matches the one the app gives itself (shell/app.py), so
 ; the shortcut, the running app and a pinned taskbar icon are one item.
-Name: "{autoprograms}\AMPM Viewer"; Filename: "{app}\{#ExeName}.exe"; AppUserModelID: "AMPM.AMPMViewer"
-Name: "{autodesktop}\AMPM Viewer"; Filename: "{app}\{#ExeName}.exe"; AppUserModelID: "AMPM.AMPMViewer"; Tasks: desktopicon
+Name: "{autoprograms}\OHPAL AMPM Viewer"; Filename: "{app}\{#ExeName}.exe"; AppUserModelID: "AMPM.AMPMViewer"
+Name: "{autodesktop}\OHPAL AMPM Viewer"; Filename: "{app}\{#ExeName}.exe"; AppUserModelID: "AMPM.AMPMViewer"; Tasks: desktopicon
 
 [Registry]
 ; Per user (HKA is HKCU for a per-user install).
@@ -88,10 +94,12 @@ Root: HKA; Subkey: "Software\Classes\.ampmplot\OpenWithProgids"; ValueType: stri
 Root: HKA; Subkey: "Software\Classes\AMPMViewer.Plot"; ValueType: string; ValueName: ""; ValueData: "AMPM Viewer plot"; Flags: uninsdeletekey; Tasks: assocplot
 Root: HKA; Subkey: "Software\Classes\AMPMViewer.Plot\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#ExeName}.exe,0"; Tasks: assocplot
 Root: HKA; Subkey: "Software\Classes\AMPMViewer.Plot\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#ExeName}.exe"" ""%1"""; Tasks: assocplot
+; 2.5.0 and earlier registered the program under its old name.
+Root: HKA; Subkey: "Software\Classes\Applications\AMPM Viewer.exe"; Flags: deletekey
 Root: HKA; Subkey: "Software\Classes\Applications\{#ExeName}.exe\SupportedTypes"; ValueType: string; ValueName: ".ampmplot"; ValueData: ""; Flags: uninsdeletekey; Tasks: assocplot
 
 [Run]
-Filename: "{app}\{#ExeName}.exe"; Description: "{cm:LaunchProgram,AMPM Viewer}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#ExeName}.exe"; Description: "{cm:LaunchProgram,OHPAL AMPM Viewer}"; Flags: nowait postinstall skipifsilent
 
 [Code]
 // -- Tidying up after the uninstall -----------------------------------------

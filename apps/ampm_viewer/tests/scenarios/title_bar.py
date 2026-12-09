@@ -17,7 +17,7 @@ w.show(); app.processEvents()
 f = w.windowFlags()
 assert f & Qt.WindowType.FramelessWindowHint and f & Qt.WindowType.WindowMinimizeButtonHint
 assert f & Qt.WindowType.WindowMaximizeButtonHint and f & Qt.WindowType.WindowSystemMenuHint
-assert w.windowTitle() == "AMPM Viewer", "the taskbar still shows the name"
+assert w.windowTitle() == "OHPAL AMPM Viewer", "the taskbar still shows the name"
 
 # --- the tab row is the title bar ---------------------------------------------------
 bar = w._title_bar

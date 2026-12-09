@@ -59,7 +59,7 @@ from .recents import RecentStore
 from .settings import app_settings
 from .state import BuildSession
 
-APP_TITLE = "AMPM Viewer"
+APP_TITLE = "OHPAL AMPM Viewer"
 MIN_WINDOW_SIZE = QSize(800, 520)  # the smallest the window can be made
 _THEME_KEY = "appearance/theme"  # "auto" | "light" | "dark" (Settings)
 
