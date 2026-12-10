@@ -146,6 +146,7 @@ class DataStoreSettings(QWidget):
     buildRequested = pyqtSignal()
     cancelRequested = pyqtSignal()  # leave the setup surface, back to backstage
     browseRequested = pyqtSignal(str)  # an INPUTS key: choose that input
+    datahubSetupRequested = pyqtSignal()  # the build has no .dhxml: DataHUB Setup copies it in
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -202,6 +203,17 @@ class DataStoreSettings(QWidget):
             self.input_labels[key] = name
             self.input_values[key] = value
             self.browse_buttons[key] = browse
+        # No .dhxml (the BuildStarted file): DataHUB Setup copies it into the
+        # build folder. Offered only when DataHUB Setup is set (Settings).
+        self.btn_datahub = QPushButton("Open DataHUB Setup")
+        self.btn_datahub.setToolTip("The build folder has no BuildStarted .dhxml: DataHUB Setup "
+                                    "can copy it in from the build data folder")
+        self.btn_datahub.clicked.connect(self.datahubSetupRequested)
+        self.btn_datahub.setVisible(False)
+        dhxml_row = next(i for i, (k, _l, _f) in enumerate(INPUTS) if k == "DHXML")
+        grid.addWidget(self.btn_datahub, dhxml_row, 3)
+        self._datahub_available = False
+        self._has_dhxml = True
         self.lbl_source_key = self.input_labels["SOURCE"]
         self.lbl_source = self.input_values["SOURCE"]
         self.lbl_dhxml = self.input_values["DHXML"]
@@ -740,6 +752,8 @@ class DataStoreSettings(QWidget):
         has_stl = bool(config.get("STL"))
         has_parts = bool(config.get("PARTS_CSV"))
         has_dhxml = bool(config.get("DHXML"))
+        self._has_dhxml = has_dhxml
+        self._sync_datahub()
         was_mask = self.chk_mask.isEnabled()
         self.chk_mask.setEnabled(has_stl)
         if fresh or not was_mask:
@@ -776,6 +790,16 @@ class DataStoreSettings(QWidget):
             self.cmb_parts.setToolTip("No parts CSV or DHXML found")
         self._parts_for = None  # the parts may differ with the new inputs
         self._sync_parts_enabled()
+
+    def set_datahub_setup(self, available: bool) -> None:
+        """Whether DataHUB Setup is set (Settings): its button is offered
+        beside a missing .dhxml only then."""
+        self._datahub_available = available
+        self._sync_datahub()
+
+    def _sync_datahub(self) -> None:
+        self.btn_datahub.setVisible(self._datahub_available and not self._stack
+                                    and not self._has_dhxml)
 
     def set_exists(self, exists: bool) -> None:
         self.build_btn.setText("Rebuild DataStore" if exists else "Build DataStore")

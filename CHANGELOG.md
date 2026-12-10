@@ -8,6 +8,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Open OHPAL DataHUB Setup from the viewer, once its location is set.
+
+### Added
+
+- **DataHUB Setup in Settings** (**General**, **DataHUB Setup**): where OHPAL
+  DataHUB Setup is on this PC (**Change…**, **Clear**), kept in the settings
+  file as `tools/datahub_setup`. Not set by default, and until it's set
+  nothing in the viewer mentions DataHUB Setup.
+- **DataHUB Setup in the File tab's sidebar**, above **Close**, with a launch
+  icon: starts DataHUB Setup (as if from Explorer: it's a PyInstaller app
+  too). Shown only once its location is set.
+- **Open DataHUB Setup on the DataStore setup page** of a build folder with no
+  BuildStarted `.dhxml`, beside the missing DHXML (DataHUB Setup copies that
+  file in). Shown only once its location is set; not for a stacked build.
+
 ## [2.6.1] - 2026-12-10
 
 The window fits the screen it opens on, and opens as you left it.

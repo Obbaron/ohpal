@@ -5,7 +5,8 @@ single build, a stacked build or a Parts table), **Open** and **Plot
 library**, then, while a build is loaded, **DataStore** and **Info**, and
 **Close** while a build or a plot is open (it closes them all: the window
 starts afresh, ``MainWindow.relaunch``) or on any other page (back to the
-landing page). The main area stacks
+landing page). Above Close, **DataHUB Setup** starts that app, only when its
+program is set in Settings (``datahub_setup``). The main area stacks
 the landing page (New tiles + Recent / Favourites / Search), the DataStore
 setup page, the Plot library (frozen plots, openable with or without a build)
 and the build's Info page.
@@ -115,6 +116,7 @@ class Backstage(QWidget):
     libraryBrowseRequested = pyqtSignal()   # open one from anywhere
     libraryFolderRequested = pyqtSignal()   # show the library folder
     closeRequested = pyqtSignal()           # Close: everything, as a fresh start
+    datahubSetupRequested = pyqtSignal()    # start DataHUB Setup (when it's set)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -159,6 +161,12 @@ class Backstage(QWidget):
         self.btn_info = add("Info")
         self.btn_info.setVisible(False)
         lay.addStretch(1)
+        # DataHUB Setup: starts that app (another program: its launch icon).
+        # Only when its program is set in Settings (not by default).
+        self.btn_datahub = add("DataHUB Setup")
+        self.btn_datahub.setToolTip("Open OHPAL DataHUB Setup, where builds are set up for DataHUB")
+        self.btn_datahub.setVisible(False)
+        self.btn_datahub.clicked.connect(self.datahubSetupRequested)
         # Close: the build and every plot, as if the app were started again
         # (the window decides); with nothing open, back to the landing page.
         self.btn_close = add("Close")
@@ -552,6 +560,11 @@ class Backstage(QWidget):
         return line
 
     # -- state / navigation --------------------------------------------
+    def set_datahub_setup(self, available: bool) -> None:
+        """Show DataHUB Setup (sidebar and DataStore page) only when it's set."""
+        self.btn_datahub.setVisible(available)
+        self.ds_form.set_datahub_setup(available)
+
     def set_closable(self, closable: bool) -> None:
         """Whether a build or a plot is open (Close then closes them)."""
         self._closable = bool(closable)
@@ -597,6 +610,7 @@ class Backstage(QWidget):
             self.btn_datastore: "datastore",
             self.btn_info: "info",
             self.btn_close: "close",
+            self.btn_datahub: "launch",
         }
         for button, name in mapping.items():
             button.setIcon(icons.ui(name, color))

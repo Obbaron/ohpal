@@ -36,6 +36,7 @@ from PyQt6.QtWidgets import (
 )
 
 from . import (
+    datahub_setup,
     icons,
     macros,
     parts_view,
@@ -297,6 +298,9 @@ class MainWindow(QMainWindow):
         self.backstage.infoRequested.connect(self._show_build_info)
         self.backstage.revealRequested.connect(self._reveal_folder)
         self.backstage.closeRequested.connect(self._close_everything)
+        self.backstage.datahubSetupRequested.connect(self.open_datahub_setup)
+        self.backstage.ds_form.datahubSetupRequested.connect(self.open_datahub_setup)
+        self.backstage.set_datahub_setup(bool(datahub_setup.program()))
         self.backstage.ds_form.browseRequested.connect(self._browse_input)
         self.backstage.ds_form.part_lister = self.controller.part_positions
         self.backstage.apply_icons(color)
@@ -1783,9 +1787,20 @@ class MainWindow(QMainWindow):
             "data_dir": data_dir(),
             "crash_dir": crash.report_dir(),
             "settings_file": str(settings_file()),
+            "datahub_setup": datahub_setup.program(),
         }
         return SettingsDialog(state, self, icon_color=self._icon_color(),
                               page=page)
+
+    def open_datahub_setup(self) -> None:
+        """Start DataHUB Setup (File tab, or a build with no .dhxml)."""
+        problem = datahub_setup.start()
+        if problem:
+            from .message_dialog import tell
+
+            tell(self, "DataHUB Setup", problem)
+        else:
+            self.set_status("Opened DataHUB Setup.")
 
     def _apply_settings(self, changes: dict) -> None:
         """Apply the Settings window's changes (``SettingsDialog.changes``)."""
@@ -1807,6 +1822,10 @@ class MainWindow(QMainWindow):
             macros.set_folder(changes["macro_folder"])
             self.refresh_data_layers()  # the Run menu lists the new folder
             done.append("macro folder")
+        if "datahub_setup" in changes:
+            datahub_setup.set_program(changes["datahub_setup"])
+            self.backstage.set_datahub_setup(bool(changes["datahub_setup"]))
+            done.append("DataHUB Setup " + ("set" if changes["datahub_setup"] else "cleared"))
         if changes.get("clear_recent_builds"):
             RecentStore().clear_recent()
             self.backstage.refresh_recents()

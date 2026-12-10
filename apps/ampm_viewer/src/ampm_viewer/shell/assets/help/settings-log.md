@@ -21,6 +21,10 @@ changes until you press **OK**; **Cancel** leaves everything as it was.
     **Open**, **Use the default**).
   - **Recent builds**: **Clear the Recent list** empties the File tab's
     Recent list. Favourites stay.
+  - **DataHUB Setup**: where OHPAL DataHUB Setup is on this PC
+    (**Change…**, **Clear**). Not set by default; once it's set, the File tab
+    and the DataStore page of a build with no `.dhxml` can open it (see
+    [Opening a build](help:open-build)).
 - **Plots**
   - **Plot library**: the folder frozen plots are saved to and listed from.
     **Change…**, **Open**, **Use the default**. See

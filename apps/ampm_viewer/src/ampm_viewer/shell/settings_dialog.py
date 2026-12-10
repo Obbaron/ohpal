@@ -9,7 +9,7 @@ Explorer) act at once, as they change nothing.
 Categories:
 
 - **General**: the theme; the builds folder (where New and Open start); the
-  recent builds list.
+  recent builds list; DataHUB Setup's program (not set: nothing offers it).
 - **Plots**: the plot library folder; the plot style defaults saved with
   *Set as default*.
 - **Macros**: the macro folder; the recent macros list.
@@ -163,6 +163,56 @@ class _PathRow(QWidget):
         self.btn_open.setEnabled(shown is not None)
 
 
+class _ProgramRow(QWidget):
+    """A program setting: its path ("Not set"), then Change... / Clear.
+    ``value()`` is the program chosen ("" for none)."""
+
+    def __init__(self, current: str, *, title: str) -> None:
+        super().__init__()
+        self._value = self._initial = current or ""
+        self._title = title
+        v = QVBoxLayout(self)
+        v.setContentsMargins(16, 0, 0, 0)
+        v.setSpacing(4)
+        self.path = QLabel()
+        self.path.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.path.setWordWrap(True)
+        v.addWidget(self.path)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        self.btn_change = QPushButton("Change…")
+        self.btn_clear = QPushButton("Clear")
+        self.btn_change.clicked.connect(self._change)
+        self.btn_clear.clicked.connect(lambda: self.set_value(""))
+        row.addWidget(self.btn_change)
+        row.addWidget(self.btn_clear)
+        row.addStretch(1)
+        v.addLayout(row)
+        self._sync()
+
+    def value(self) -> str:
+        return self._value
+
+    def changed(self) -> bool:
+        return self._value != self._initial
+
+    def set_value(self, path) -> None:
+        self._value = str(path) if path else ""
+        self._sync()
+
+    def _change(self) -> None:
+        start = str(Path(self._value).parent) if self._value else str(Path.home())
+        chosen, _ = QFileDialog.getOpenFileName(self, self._title, start,
+                                                "Programs (*.exe);;All files (*)")
+        if chosen:
+            self.set_value(chosen)
+
+    def _sync(self) -> None:
+        self.path.setText(self._value or "Not set")
+        self.path.setStyleSheet("" if self._value else _DIM)
+        self.btn_clear.setEnabled(bool(self._value))
+
+
 class SettingsDialog(DraggableCard, QDialog):
     """Settings, Excel-Options style. ``state`` holds the current values:
     theme, macro_folder / macro_default / macro_chosen, plot_folder /
@@ -309,6 +359,15 @@ class SettingsDialog(DraggableCard, QDialog):
         self.btn_clear_builds.setEnabled(n > fav)
         self.btn_clear_builds.clicked.connect(self._clear_recent_builds)
         v.addLayout(self._indented(self.btn_clear_builds))
+
+        v.addWidget(_heading("DataHUB Setup"))
+        note = _note("Where OHPAL DataHUB Setup is on this PC. Once it's set, the File "
+                     "tab can open it, and so can the DataStore page of a build with no "
+                     "BuildStarted file.")
+        note.setContentsMargins(16, 0, 0, 0)
+        v.addWidget(note)
+        self.datahub_row = _ProgramRow(st.get("datahub_setup") or "", title="DataHUB Setup")
+        v.addWidget(self.datahub_row)
         return w
 
     def _page_plots(self) -> QWidget:
@@ -439,6 +498,8 @@ class SettingsDialog(DraggableCard, QDialog):
                          ("macro_folder", self.macro_row)):
             if row.changed():
                 out[key] = row.value()  # None: the default (or not set)
+        if self.datahub_row.changed():
+            out["datahub_setup"] = self.datahub_row.value()   # "": not set
         if self._clear_builds:
             out["clear_recent_builds"] = True
         if self._clear_macros:

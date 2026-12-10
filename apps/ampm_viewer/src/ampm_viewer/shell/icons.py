@@ -36,7 +36,7 @@ UI = {
     # backstage
     "load_packet": "data--base", "create_excel": "XLS", "open": "folder",
     "stacked_build": "layers",
-    "export": "export", "info": "information", "close": "close",
+    "export": "export", "info": "information", "close": "close", "launch": "launch",
     "datastore": "datastore", "recent": "recently-viewed",
     "favourites": "favorite", "shared": "share", "search": "search",
     # data toolbar

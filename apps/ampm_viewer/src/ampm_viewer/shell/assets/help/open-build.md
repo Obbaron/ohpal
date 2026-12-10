@@ -50,6 +50,13 @@ as it is.
 It starts the app with the build's folder on its command line, so a shortcut
 or a script can do the same: `"OHPAL AMPM Viewer.exe" "D:\builds\JR331_20260612_LNC"`.
 
+The other way round: once DataHUB Setup's location is set in
+[Settings](help:settings-log) (**General**, **DataHUB Setup**), **DataHUB
+Setup** in the File tab's sidebar, above **Close**, opens it. A build folder
+with no BuildStarted `.dhxml` offers **Open DataHUB Setup** beside the
+missing DHXML on its [DataStore setup](help:datastore-setup) page, as DataHUB
+Setup copies that file in. Until the location is set, neither is shown.
+
 ## Info and Close
 
 Once a build is loaded, **Info** in the File tab's sidebar shows its
