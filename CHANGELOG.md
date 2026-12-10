@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.6.2] - 2026-12-10
+
 Open OHPAL DataHUB Setup from the viewer, once its location is set.
 
 ### Added
@@ -1053,7 +1055,8 @@ Initial release.
   `Ctrl+C` forces quit).
 - Documentation: GUI user guide (`docs/APP.md`), README, and pipeline docs.
 
-[Unreleased]: https://github.com/Obbaron/ohpal/compare/v2.6.1...HEAD
+[Unreleased]: https://github.com/Obbaron/ohpal/compare/v2.6.2...HEAD
+[2.6.2]: https://github.com/Obbaron/ohpal/compare/v2.6.1...v2.6.2
 [2.6.1]: https://github.com/Obbaron/ohpal/compare/v2.6.0...v2.6.1
 [2.6.0]: https://github.com/Obbaron/ohpal/compare/v2.5.0...v2.6.0
 [2.5.0]: https://github.com/Obbaron/ohpal/compare/v2.4.0...v2.5.0
