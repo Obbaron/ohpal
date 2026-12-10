@@ -528,3 +528,37 @@ def test_quantam_files_take_the_folders_jobref(tmp_path):
     assert dh.place_quantam_file(src, o, info, "csv").name == "JR360_20260612_parts.csv"
     o2 = output(tmp_path / "out", d, name="JR361_20260101_LNC")
     assert dh.place_quantam_file(src, o2, info, "csv").name == "JR361_20260101_parts.csv", "the folder's date"
+
+
+# ---------------------------------------------------------------- times and sizes
+def test_print_time_data_size_and_export_time(tmp_path):
+    """Print time from the layer files' names (the machine's clock: only the
+    difference counts), data size from their sizes, export time from
+    DataHUB's log once it has finished."""
+    d = dat_build(tmp_path / "in", printed=10)
+    b = one(tmp_path / "in", tmp_path / "out", now=NOW)
+    assert b.print_time == timedelta(seconds=20 * 9), "first to last layer file"
+    assert b.data_size == 10 * 100 and b.export_time is None
+    o = output(tmp_path / "out", d)
+    packets(o, range(1, 11))
+    tokens_log(o, start="2026-06-29T10:46:46+01:00", last="2026-06-29T11:28:46+01:00", finished=False)
+    b = one(tmp_path / "in", tmp_path / "out", now=NOW)
+    assert b.export_time is None, "not finished yet"
+    tokens_log(o, start="2026-06-29T10:46:46+01:00", last="2026-06-29T11:28:46+01:00", finished=True)
+    b = one(tmp_path / "in", tmp_path / "out", now=NOW)
+    assert b.export_time == timedelta(minutes=42)
+    # No times in the names: the files' own times.
+    for f in d.glob("AMPM_*.dat"):
+        n = int(f.name.split("_")[1])
+        f.rename(f.with_name(f"AMPM_{n}_L4_100K.dat"))
+        os.utime(f.with_name(f"AMPM_{n}_L4_100K.dat"), (1000 + 60 * n, 1000 + 60 * n))
+    assert one(tmp_path / "in", tmp_path / "out", now=NOW).print_time == timedelta(minutes=9)
+
+
+def test_spans_and_sizes_written():
+    assert dh.format_span(None) == "-" and dh.format_span(timedelta(seconds=20)) == "under a minute"
+    assert dh.format_span(timedelta(minutes=16)) == "16 min"
+    assert dh.format_span(timedelta(hours=9, minutes=42, seconds=10)) == "9 h 42 min"
+    assert dh.format_size(None) == "-" and dh.format_size(512) == "512 bytes"
+    assert dh.format_size(12_400) == "12 KB" and dh.format_size(1_840_000_000) == "1.8 GB"
+    assert dh.format_size(640_000_000) == "640 MB"

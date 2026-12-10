@@ -994,3 +994,25 @@ def test_done_green_is_readable(qapp):
             assert (1.05) / (lum(theme.C["done"]) + 0.05) >= 4.5, scheme
     finally:
         theme.apply(qapp, "light")
+
+
+def test_facts_print_time_and_size(win):
+    """Beside the .mtt name: how long it printed (so far, while printing) and
+    its data size; once exported, how long the export took instead."""
+    w = win
+
+    def shown():
+        facts = w.panel.widget().findChild(QFrame, "Facts")
+        return {x.objectName(): x.text() for x in facts.findChildren(QLabel)
+                if x.objectName() in ("PrintTime", "DataSize", "ExportTime")}
+
+    w.select(key(w, "JR352"))                       # printing: 48 layers, 20 s apart
+    assert shown() == {"PrintTime": "16 min so far", "DataSize": "3.1 KB"}
+    w.select(key(w, "JR331"))                       # exporting: 120 layers
+    assert shown() == {"PrintTime": "40 min", "DataSize": "7.7 KB"}
+    w.select(key(w, "JR348"))                       # exported: its log, 9 min
+    assert shown() == {"PrintTime": "13 min", "ExportTime": "9 min"}
+    w.select(key(w, "JR299"))                       # exported before the app: no log
+    assert shown()["ExportTime"] == "-"
+    w.select(key(w, "JR288"))                       # its build data folder gone
+    assert shown() == {"PrintTime": "-", "ExportTime": "-"}

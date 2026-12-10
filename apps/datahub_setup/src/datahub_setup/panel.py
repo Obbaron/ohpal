@@ -9,7 +9,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ohpal.ampm.datahub import Build, Naming, format_layers
+from ohpal.ampm.datahub import Build, Naming, format_layers, format_size, format_span
 from PyQt6.QtCore import (
     QLineF,
     QObject,
@@ -685,8 +685,9 @@ class DetailPanel(QScrollArea):
 
     def _facts(self, b: Build, fields: JobRefFields | None = None) -> QFrame:
         """What the build is: its layers, spacing, height and parts, its
-        .mtt, and (once it's printed) its JobRef, date and name: ``fields``
-        to edit them, else as text."""
+        .mtt with its print time and data size (export time once exported),
+        and (once it's printed) its JobRef, date and name: ``fields`` to edit
+        them, else as text."""
         facts = QFrame()
         facts.setObjectName("Facts")
         g = QGridLayout(facts)
@@ -708,8 +709,19 @@ class DetailPanel(QScrollArea):
             g.addWidget(_muted(k), 0, c)
             g.addWidget(value(val), 1, c)
         g.setRowMinimumHeight(2, 8)
-        g.addWidget(_muted(".mtt file"), 3, 0, 1, 4)
-        g.addWidget(value(html.escape(breakable(i.mtt)) if i.mtt else "-", "MttName"), 4, 0, 1, 4)
+        g.addWidget(_muted(".mtt file"), 3, 0, 1, 2)
+        g.addWidget(value(html.escape(breakable(i.mtt)) if i.mtt else "-", "MttName"), 4, 0, 1, 2)
+        # Beside it: how long it printed, and how big its data is (until it's
+        # exported: then how long the export took).
+        printed = format_span(b.print_time)
+        if b.status == "Printing" and b.print_time is not None:
+            printed += " so far"
+        second = (("Export time", format_span(b.export_time), "ExportTime")
+                  if b.status in ("Incomplete", "Exported")
+                  else ("Data size", format_size(b.data_size), "DataSize"))
+        for c, (k, val, obj) in enumerate([("Print time", printed, "PrintTime"), second]):
+            g.addWidget(_muted(k), 3, 2 + c)
+            g.addWidget(value(val, obj), 4, 2 + c)
         if fields is not None or b.set_up:
             g.setRowMinimumHeight(5, 8)
         if fields is not None:

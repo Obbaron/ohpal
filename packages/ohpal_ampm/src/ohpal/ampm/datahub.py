@@ -42,6 +42,7 @@ TERMINATED = "terminated.txt"
 DEFAULT_MACHINES = {"1QHY97": "MAIN", "1QJ059": "RBV"}
 
 _DAT_RE = re.compile(r"^AMPM_(\d+)_L(\d+)_.*\.dat$", re.IGNORECASE)
+_DAT_STAMP_RE = re.compile(r"_(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})\.dat$", re.IGNORECASE)
 _PACKET_RE = re.compile(r"^Packet data for layer (\d+), laser (\d+)\.txt$", re.IGNORECASE)
 _TOKENS_LOG_RE = re.compile(r"^BuildTokens_\d{8}-\d{6}\.log$", re.IGNORECASE)
 _STATUS_LINE_RE = re.compile(r"Layer:\s*(\d+)\s*\[\s*(Processed|\*+\s*SKIPPED\s*\*+)\s*\]\s*(\S+)")
@@ -426,6 +427,9 @@ class PrintState:
 
     layers: dict[int, int] = field(default_factory=dict)   # layer -> file size
     last_mtime: float | None = None
+    first_mtime: float | None = None
+    first_stamp: datetime | None = None    # the earliest layer file's time in its name
+    last_stamp: datetime | None = None     # (the machine's clock: only differences count)
     ended: bool = False
     terminated: bool = False
 
@@ -436,6 +440,24 @@ class PrintState:
     @property
     def count(self) -> int:
         return len(self.layers)
+
+    @property
+    def size(self) -> int:
+        """The layer files' total size (bytes)."""
+        return sum(self.layers.values())
+
+    @property
+    def duration(self) -> timedelta | None:
+        """From the first layer file to the last: the times in their names
+        (one clock, the machine's: hours out or not, the difference holds),
+        else their files' times. None with fewer than two."""
+        if self.count < 2:
+            return None
+        if self.first_stamp is not None and self.last_stamp is not None:
+            return self.last_stamp - self.first_stamp
+        if self.first_mtime is not None and self.last_mtime is not None:
+            return timedelta(seconds=self.last_mtime - self.first_mtime)
+        return None
 
 
 def read_print(folder: Path) -> PrintState:
@@ -461,6 +483,15 @@ def read_print(folder: Path) -> PrintState:
                 continue
             st.layers[layer] = s.st_size
             st.last_mtime = max(st.last_mtime or 0.0, s.st_mtime)
+            st.first_mtime = min(st.first_mtime or s.st_mtime, s.st_mtime)
+            stamp = _DAT_STAMP_RE.search(name)
+            if stamp:
+                try:
+                    t = datetime.strptime(stamp.group(1), "%Y-%m-%d_%H-%M-%S")  # noqa: DTZ007 - a difference
+                except ValueError:
+                    continue
+                st.first_stamp = t if st.first_stamp is None else min(st.first_stamp, t)
+                st.last_stamp = t if st.last_stamp is None else max(st.last_stamp, t)
     return st
 
 
@@ -475,6 +506,7 @@ class ExportState:
     skipped: set[int] = field(default_factory=set)         # AMPM layers DataHUB skipped
     finished: bool = False
     started_at: datetime | None = None
+    finished_at: datetime | None = None                    # the log's "Finished" line
     last_update: datetime | None = None
     source: str = ""                                       # the log's "From <...>"
     parts_csv: Path | None = None
@@ -575,6 +607,7 @@ def _read_tokens_log(path: Path, st: ExportState) -> None:
             st.source = msg[6:].rstrip(">")
         elif msg == "Finished":
             st.finished = True
+            st.finished_at = _line_time(line)
     if lines:
         st.started_at = _line_time(lines[0])
         last = _line_time(lines[-1])
@@ -659,6 +692,25 @@ class Build:
         if self.printed is not None and self.printed.layers:
             return sorted(self.printed.layers)
         return list(range(1, self.info.layers + 1))
+
+    @property
+    def print_time(self) -> timedelta | None:
+        """How long it printed (so far, while printing): see PrintState.duration."""
+        return self.printed.duration if self.printed is not None else None
+
+    @property
+    def data_size(self) -> int | None:
+        """Its layer files' total size (bytes); None without its build data folder."""
+        return self.printed.size if self.printed is not None and self.printed.count else None
+
+    @property
+    def export_time(self) -> timedelta | None:
+        """How long DataHUB took, from its log: its first line to its
+        "Finished" line. None without one (still exporting, old exports)."""
+        e = self.export
+        if e is None or e.started_at is None or e.finished_at is None:
+            return None
+        return max(e.finished_at - e.started_at, timedelta(0))
 
     def suggested_jobref(self) -> str:
         """The JobRef offered when setting it up: the ``.mtt``'s."""
@@ -868,6 +920,26 @@ def _stall_note(b: Build, free_bytes: int | None) -> str:
     if free_bytes is not None and free_bytes < 1 << 30:
         return note + ". The output drive is nearly full."
     return note + ". Check DataHUB Monitor."
+
+
+def format_span(t: timedelta | None) -> str:
+    """``9 h 42 min``, ``16 min``, ``under a minute``; "-" for none."""
+    if t is None:
+        return "-"
+    minutes = round(t.total_seconds() / 60)
+    if minutes < 1:
+        return "under a minute"
+    return f"{minutes // 60} h {minutes % 60} min" if minutes >= 60 else f"{minutes} min"
+
+
+def format_size(n: int | None) -> str:
+    """``1.8 GB``, ``640 MB``, ``12 KB``; "-" for none."""
+    if n is None:
+        return "-"
+    for unit, size in (("GB", 1e9), ("MB", 1e6), ("KB", 1e3)):
+        if n >= size:
+            return f"{n / size:.1f} {unit}" if n < 10 * size else f"{n / size:.0f} {unit}"
+    return f"{n} bytes"
 
 
 def format_layers(layers: list[int], limit: int = 12) -> str:
