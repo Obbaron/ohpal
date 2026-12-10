@@ -8,6 +8,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+The window fits the screen it opens on, and opens as you left it.
+
+### Changed
+
+- **Opens as you left it.** The window opens at the size and place it had
+  when it was last closed, maximised or not (kept with the other settings in
+  `ampm-viewer.conf`, as `window/geometry` and `window/size`). Opening a
+  second window for a build from DataHUB Setup is unchanged.
+
+### Fixed
+
+- **The window opened bigger than the screen on a laptop** with display
+  scaling (1920 x 1080 at 150 % leaves the app 1280 x 720). The first time,
+  or when the size it was closed at doesn't fit the screen it opens on
+  (closed on a desktop monitor, opened on a laptop), it opens at its usual
+  1300 x 820, centred on the screen the mouse pointer is on, when that fits;
+  otherwise maximised, with as much of 1300 x 820 as fits (at most 95 % of
+  the screen) for when it's restored.
+
 ## [2.6.0] - 2026-12-09
 
 Now named OHPAL AMPM Viewer. Builds open straight from OHPAL DataHUB Setup.

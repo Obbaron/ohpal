@@ -31,7 +31,7 @@ A typical session looks like this:
 
 | Area | What it is |
 | --- | --- |
-| **1. Title bar** | The top row. It holds the tabs, then Undo, Redo, Help and Settings, then the minimise, maximise and close buttons. Drag its empty part to move the window; double-click it to maximise. Drag any edge or corner of the window to resize it. |
+| **1. Title bar** | The top row. It holds the tabs, then Undo, Redo, Help and Settings, then the minimise, maximise and close buttons. Drag its empty part to move the window; double-click it to maximise. Drag any edge or corner of the window to resize it. It opens as you left it: the same size and place, maximised or not. |
 | **Tabs** | *File* (open and set up builds), *Data* (the table), then one tab per plot. |
 | **2. Toolbar** | Under the tabs. Its buttons change with the tab you are on, and come in groups, each named under it (*Columns*, *Filters*, *Macros*...). Hover a button to see its name and its [keyboard shortcut](help:shortcuts). |
 | **Side panel** | On the left. Shows the whole grid, or a column's details, on the Data tab, and the appearance controls on a plot. Toggle it with the first toolbar button or **Ctrl+B**. |
