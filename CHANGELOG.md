@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.6.1] - 2026-12-10
+
 The window fits the screen it opens on, and opens as you left it.
 
 ### Changed
@@ -1036,7 +1038,8 @@ Initial release.
   `Ctrl+C` forces quit).
 - Documentation: GUI user guide (`docs/APP.md`), README, and pipeline docs.
 
-[Unreleased]: https://github.com/Obbaron/ohpal/compare/v2.6.0...HEAD
+[Unreleased]: https://github.com/Obbaron/ohpal/compare/v2.6.1...HEAD
+[2.6.1]: https://github.com/Obbaron/ohpal/compare/v2.6.0...v2.6.1
 [2.6.0]: https://github.com/Obbaron/ohpal/compare/v2.5.0...v2.6.0
 [2.5.0]: https://github.com/Obbaron/ohpal/compare/v2.4.0...v2.5.0
 [2.4.0]: https://github.com/Obbaron/ohpal/compare/v2.3.0...v2.4.0
