@@ -39,6 +39,9 @@ _C = {
     "border": ("#d7dbe0", "#45494e"), "drop_bg": ("#fafbfc", "#25272a"),
     "drop_line": ("#b9bfc7", "#5a5f66"), "badge_bg": ("#eceef1", "#3a3d42"),
     "ok": ("#166534", "#86efac"), "ok_bg": ("#dcfce7", "#143d24"), "ok_line": ("#86efac", "#2f6b45"),
+    # A button's done state, white text on it (4.6:1 and more: "ok" is a text green,
+    # too light under white in dark mode)
+    "done": ("#166534", "#238636"),
     "warn": ("#92400e", "#fcd34d"), "warn_bg": ("#fef3c7", "#3d2f10"), "warn_line": ("#f59e0b", "#a16207"),
     "bad": ("#b91c1c", "#fca5a5"), "bad_bg": ("#fee2e2", "#3f1a1a"), "bad_line": ("#ef4444", "#b91c1c"),
 }

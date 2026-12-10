@@ -446,7 +446,7 @@ class ActionButton(QPushButton):
             super().paintEvent(e)
             return
         colour_t, old_a, done_a, tick_t, next_a = self.frame_at(float(self.anim.currentValue() or 0.0))
-        blue, green = self.palette().color(QPalette.ColorRole.Highlight), QColor(theme.C["ok"])
+        blue, green = self.palette().color(QPalette.ColorRole.Highlight), QColor(theme.C["done"])
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)

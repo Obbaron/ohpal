@@ -976,3 +976,21 @@ def test_done_animation_follows_windows(qapp, monkeypatch):
     monkeypatch.undo()
     assert theme.animations_on() is True, "off Windows: on"
     go.deleteLater()
+
+
+def test_done_green_is_readable(qapp):
+    """White text on the done state's green: at least 4.5:1 (WCAG AA) in
+    both themes."""
+    from datahub_setup import theme
+
+    def lum(h):
+        c = [int(h.lstrip("#")[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+        c = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in c]
+        return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+
+    try:
+        for scheme in ("light", "dark"):
+            theme.apply(qapp, scheme)
+            assert (1.05) / (lum(theme.C["done"]) + 0.05) >= 4.5, scheme
+    finally:
+        theme.apply(qapp, "light")
