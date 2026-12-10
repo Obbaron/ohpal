@@ -29,14 +29,19 @@ verify:
     uv run --no-sync python -c "import sys,struct; assert sys.version_info[:2]==(3,11) and struct.calcsize('P')*8==64, 'Need Python 3.11 64-bit; found '+sys.version.split()[0]"
     uv run --no-sync python -c "import ohpal.ampm, ampm_viewer.shell.app, datahub_setup; import ohpal; assert type(ohpal.__path__).__name__=='_NamespacePath', 'ohpal collapsed to a regular package - check for a stray src/ohpal/__init__.py'; print('verify OK -', list(ohpal.__path__))"
 
+# A module's recipes are run with `just` in the recipe, not as dependencies:
+# a dependency like `datahub::test` needs just 1.43 or later.
+
 # the tests that need no build folder: the libraries and DataHUB Setup
-test: && datahub::test
+test:
     uv --directory packages/ohpal_core run --no-sync python -m pytest
     uv --directory packages/ohpal_samples run --no-sync python -m pytest
     uv --directory packages/ohpal_ampm run --no-sync python -m pytest
+    just datahub test
 
 # everything: `test`, then the viewer's GUI scenarios (a build folder, or AMPM_TEST_BUILD)
-test-all build=test_build: test (viewer::test build)
+test-all build=test_build: test
+    just viewer test {{ if build == "" { "" } else { quote(join(invocation_directory(), build)) } }}
 
 # remove caches and both apps' build folders
 clean:
