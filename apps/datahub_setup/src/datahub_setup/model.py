@@ -31,9 +31,11 @@ TICK, CROSS, NONE = "✓", "✗", "-"
 
 # What each column is (its header's tooltip).
 HEADER_TIPS = [
-    "Job reference: the JR number in the build's .mtt file name",
+    ("JobRef: given when the build is set up, at the start of its output folder's "
+     "name (blank until then; a dash for none)"),
     "When the print started (startTime in the build's BuildStarted file)",
-    "The build's .mtt file name, without its job reference and date",
+    ("Until it's set up, the build data folder's name (as the machine made it); "
+     "then the name in its output folder's name"),
     "The printer, by the names set in Settings",
     ("Where the build is: Printing, Not set up, Ready for DataHUB, Exporting, "
      "Stalled, Incomplete or Exported"),
@@ -122,11 +124,11 @@ class BuildsModel(QAbstractTableModel):
     def _text(self, b: Build, c: int) -> str:
         e = b.export
         if c == JOB:
-            return b.job or NONE
+            return (b.jobref or NONE) if b.set_up else ""
         if c == STARTED:
             return started_text(b)
         if c == NAME:
-            return b.name
+            return (b.folder_name or b.name) if b.set_up else b.data_name
         if c == MACHINE:
             return self.settings.machine(b.info.serial)
         if c == STATUS:
@@ -142,6 +144,8 @@ class BuildsModel(QAbstractTableModel):
         return ""
 
     def _key(self, b: Build, c: int):
+        if c == JOB:            # None (no JobRef) sorts last: see SortProxy
+            return int(b.jobref[len(b.naming.prefix):]) if b.set_up and b.jobref else None
         if c == STARTED:
             return b.info.start.timestamp()
         if c == STATUS:
@@ -164,6 +168,8 @@ class BuildsModel(QAbstractTableModel):
             return b.info.start_local.strftime("Started %A %d %B %Y, %H:%M:%S")
         if c == NAME:
             tip = b.info.mtt or "(no .mtt name)"
+            if b.set_up:
+                tip = f"{b.output_dir.name}\n.mtt: {tip}"
             return tip if b.input_dir is not None else tip + "\nThe build data folder wasn't found."
         if c == MACHINE:
             return f"Serial number {b.info.serial}"
@@ -206,7 +212,7 @@ def status_tip(b: Build) -> str:
         return (f"Printing: layer {b.done} of {b.total}. DataHUB can export it once it "
                 "has finished printing.")
     if b.status == "Not set up":
-        return "Printed. No output folder yet: make one in step 1."
+        return "Printed. Not set up yet: give it its JobRef and make its output folder."
     if b.status == "Ready for DataHUB":
         return "The output folder is ready; DataHUB hasn't started exporting into it."
     if b.status == "Exporting":
@@ -226,13 +232,18 @@ def status_tip(b: Build) -> str:
     return b.status
 
 
+# Grouped by status in workflow order (Stalled, Incomplete and Exported at the
+# bottom), newest first in each.
+DEFAULT_SORT = [(STATUS, Qt.SortOrder.AscendingOrder), (STARTED, Qt.SortOrder.DescendingOrder)]
+
+
 class SortProxy(QSortFilterProxyModel):
     """Search and machine filter; the stable sort chain."""
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setSortRole(SORT_ROLE)
-        self.chain: list[tuple[int, Qt.SortOrder]] = [(STARTED, Qt.SortOrder.DescendingOrder)]
+        self.chain: list[tuple[int, Qt.SortOrder]] = list(DEFAULT_SORT)
         self.text = ""
         self.machine = ""   # a machine name, "" for all
 
@@ -255,6 +266,8 @@ class SortProxy(QSortFilterProxyModel):
             b = model.index(right.row(), col).data(SORT_ROLE)
             if a == b:
                 continue
+            if a is None or b is None:      # no JobRef: last, either way round
+                return (b is None) != flip
             asc = True if col == primary else ((order == Qt.SortOrder.AscendingOrder) != flip)
             return (a < b) if asc else (a > b)
         return False
@@ -271,7 +284,7 @@ class SortProxy(QSortFilterProxyModel):
         if self.machine and self.sourceModel().settings.machine(b.info.serial) != self.machine:
             return False
         if self.text:
-            hay = f"{b.job} {b.name} {b.info.mtt}".lower()
+            hay = f"{b.jobref} {b.name} {b.folder_name} {b.data_name} {b.info.mtt}".lower()
             return self.text in hay
         return True
 

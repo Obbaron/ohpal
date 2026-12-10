@@ -1,5 +1,6 @@
 """The main window: the build list and the selected build, and everything the
-app does (scans, Create, the QuantAM files, opening DataHUB and the viewer)."""
+app does (scans, setting builds up and renaming them, the QuantAM files, opening
+DataHUB Generator and the viewer)."""
 from __future__ import annotations
 
 import copy
@@ -52,10 +53,10 @@ from .model import (
     COLS,
     CSV,
     DATASTORE,
+    DEFAULT_SORT,
     JOB,
     NAME,
     PACKETS,
-    STARTED,
     STATUS,
     STL,
     BuildsModel,
@@ -66,7 +67,6 @@ from .model import (
     TickDelegate,
 )
 from .panel import DetailPanel, _muted
-from .popup import PathsPopup
 from .settings_dialog import SettingsDialog
 
 FULL_SCAN_MS = 60_000      # every build, every minute
@@ -197,9 +197,6 @@ class MainWindow(QMainWindow):
         self._saved_machine = ""          # the machine filter from last time
         self._panel_user = False         # the panel's width was dragged: keep it
         self.free: int | None = None
-        self.popup = PathsPopup(self)
-        self.popup.generator.connect(lambda: self._launch("generator", "DataHUB Generator"))
-        self._popup_status = None
         # Questions the user answers (the tests answer them instead).
         self.ask = self._ask
         self.setWindowTitle("OHPAL DataHUB Setup")
@@ -303,25 +300,20 @@ class MainWindow(QMainWindow):
         # Name fills the table's spare width but stays draggable (a Stretch
         # column can't be resized by hand): see NameFill.
         self._name_fill = NameFill(self.table, NAME)
-        head.setSortIndicator(STARTED, Qt.SortOrder.DescendingOrder)
+        head.setSortIndicator(*DEFAULT_SORT[0])
         self.table.setSortingEnabled(True)
         self.table.selectionModel().selectionChanged.connect(self._selection_changed)
         self.table.dropped_on.connect(self._dropped_on_row)
-        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.ActionsContextMenu)
-        from PyQt6.QtGui import QAction
-        paths = QAction("DataHUB paths…", self.table)
-        paths.triggered.connect(self.show_paths)
-        self.table.addAction(paths)
 
         self.panel = DetailPanel(self.settings)
-        self.panel.create.connect(self.create_folder)
-        self.panel.paths.connect(self.show_paths)
-        self.panel.generator.connect(lambda: self._launch("generator", "DataHUB Generator"))
-        self.panel.monitor.connect(lambda: self._launch("monitor", "DataHUB Monitor"))
+        self.panel.users = self.jobref_users
+        self.panel.set_up.connect(self.set_up_build)
+        self.panel.rename.connect(self.rename_build)
+        self.panel.generator.connect(self.open_generator)
         self.panel.viewer.connect(self.open_viewer)
-        self.panel.open_folder.connect(self.open_folder)
+        self.panel.open_path.connect(self.open_path)
+        self.panel.copied.connect(lambda what: self.statusBar().showMessage(f"Copied the {what}'s path.", 5000))
         self.panel.copy_started.connect(self.copy_build_started)
-        self.panel.open_log.connect(self.open_log)
         self.panel.browse.connect(self.browse_files)
         self.panel.dropped.connect(lambda files: self.add_files(self.current(), files))
 
@@ -398,7 +390,8 @@ class MainWindow(QMainWindow):
 
         def work(_progress):
             free = dh.free_space(s.output_root)
-            builds = dh.scan(s.input_root, s.output_root, stall_minutes=s.stall_minutes)
+            builds = dh.scan(s.input_root, s.output_root, stall_minutes=s.stall_minutes,
+                             naming=s.naming())
             for b in builds:
                 if b.status == "Stalled":
                     dh.refresh(b, stall_minutes=s.stall_minutes, free_bytes=free)
@@ -451,10 +444,6 @@ class MainWindow(QMainWindow):
         self._reselect()
         b = self.current()
         self.panel.show_build(b)
-        if self.popup.isVisible():
-            pb = self.build_for(self.popup.key)
-            if pb is not None and pb.status == "Exporting" and self._popup_status != "Exporting":
-                self.popup.close()
         builds = self.model.builds
         counts = [f"{len(builds)} build" + ("" if len(builds) == 1 else "s")]
         for status in ("Printing", "Exporting", "Stalled", "Incomplete"):
@@ -467,7 +456,7 @@ class MainWindow(QMainWindow):
             self.free_label.setText(f"{drive} {self.free / 1e9:,.0f} GB free  ")
 
     def _notify(self, old: dh.Build, new: dh.Build) -> None:
-        name = new.job or new.name
+        name = (new.jobref or new.folder_name) if new.set_up else new.data_name
         msg = None
         if old.status == "Printing" and new.status != "Printing":
             msg = f"{name} finished printing"
@@ -532,25 +521,92 @@ class MainWindow(QMainWindow):
         return nb
 
     # -- actions ---------------------------------------------------------------
-    def create_folder(self, name: str) -> None:
+    def jobref_users(self, jobref: str) -> list[str]:
+        """The output folders using ``jobref`` (directly in the output root,
+        or any build's)."""
+        return dh.jobref_folders(self.settings.output_root, [b.output_dir for b in self.model.builds],
+                                 self.settings.naming()).get(jobref, [])
+
+    def _jobref_ok(self, b: dh.Build, typed: str) -> str | None:
+        """The JobRef as typed, checked: None when it's refused (not a number)
+        or it's a repeat and the user doesn't confirm it."""
+        naming = self.settings.naming()
+        try:
+            jr = naming.normalise(typed)
+        except ValueError as exc:
+            chrome.tell(self, "JobRef", str(exc))
+            return None
+        own = b.output_dir.name if b.output_dir is not None else None
+        used = [n for n in self.jobref_users(jr) if n != own] if jr else []
+        if used and not self.ask("Use a repeated JobRef?",
+                                 f"{jr} is already used by {', '.join(used)}. Each build should have "
+                                 "its own JobRef. Use it anyway?", "Use it anyway"):
+            return None
+        return jr
+
+    def set_up_build(self, typed: str, name: str, date: str = "") -> None:
+        """Ready for DataHUB: make the output folder, named from its JobRef,
+        date and name, with the BuildStarted file copied in."""
         b = self.current()
-        if b is None:
+        if b is None or b.status != "Not set up":
+            return
+        jr = self._jobref_ok(b, typed)
+        if jr is None:
             return
         root = Path(self.settings.output_root)
         try:
-            folder = dh.create_output_folder(b, root, name)
+            folder_name = self.settings.naming().output_name(b.info, jr, name, date=date or None)
+        except ValueError as exc:
+            chrome.tell(self, "Output folder", str(exc))
+            return
+        try:
+            folder = dh.create_output_folder(b, root, folder_name)
         except FileExistsError:
-            chrome.tell(self, "Output folder",
-                        f"There's already a folder called {dh.safe_name(name)} in {root}.")
+            chrome.tell(self, "Output folder", f"There's already a folder called {folder_name} in {root}.")
             return
         except (OSError, ValueError) as exc:
             chrome.tell(self, "Output folder", f"The folder couldn't be made: {exc}")
             return
+        opened = self.settings.open_generator and self._launch(
+            "generator", "DataHUB Generator", quiet=True)
+        self.panel.confirming.pop(b.key, None)
+        self.panel.confirm(b.key, "Output folder created" + ("  ·  DataHUB Generator opened" if opened else ""),
+                           from_text="Ready for DataHUB")
         b = copy.copy(b)
         b.output_dir = folder
-        b = self._rerun(b)
-        if b.status != "Printing":
-            self.show_paths()
+        self._rerun(b)
+        self.rescan()          # (repeated JobRefs are worked out across builds)
+
+    def rename_build(self, typed: str, name: str, date: str = "") -> None:
+        """A new JobRef or name for a build that's Ready for DataHUB: its
+        output folder (and any QuantAM files in it) renamed."""
+        b = self.current()
+        if b is None or b.status != "Ready for DataHUB" or b.output_dir is None:
+            return
+        jr = self._jobref_ok(b, typed)
+        if jr is None:
+            self.panel.show_build(b, force=True, reset=True)   # back to its own
+            return
+        try:
+            folder = dh.rename_output_folder(b, jr, name, date or None)
+        except (dh.FolderInUse, FileExistsError) as exc:
+            chrome.tell(self, "Rename", str(exc))
+            self.panel.show_build(b, force=True, reset=True)
+            return
+        except (OSError, ValueError) as exc:
+            chrome.tell(self, "Rename", f"{b.output_dir.name} couldn't be renamed: {exc}. "
+                        "Close anything that has it open (an Explorer window) and try again.")
+            self.panel.show_build(b, force=True, reset=True)
+            return
+        if folder == b.output_dir:
+            return
+        b = copy.copy(b)
+        b.output_dir = folder
+        self._rerun(b)
+        self.statusBar().showMessage(
+            f"Renamed to {folder.name}. If you've already pasted the output folder into "
+            "DataHUB Generator, paste it again.", 60000)
+        self.rescan()
 
     def copy_build_started(self) -> None:
         """Put the build's BuildStarted file into an output folder DataHUB was
@@ -564,54 +620,54 @@ class MainWindow(QMainWindow):
         except (OSError, ValueError) as exc:
             chrome.tell(self, "Output folder", f"The BuildStarted file couldn't be copied: {exc}")
             return
+        self.panel.confirm(b.key, "BuildStarted file copied")
         self._rerun(b)
         self.statusBar().showMessage(f"Copied {dest.name} into {b.output_dir.name}.", 8000)
 
-    def show_paths(self) -> None:
-        b = self.current()
-        if b is None or b.output_dir is None or b.status == "Printing":
-            return
-        self._popup_status = b.status
-        self.popup.set_build(b)
-        self.popup.show()
-        self.popup.raise_()
-
-    def open_folder(self) -> None:
-        b = self.current()
-        if b is not None and b.output_dir is not None:
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(b.output_dir)))
-
-    def open_log(self) -> None:
-        b = self.current()
-        if b is None or b.output_dir is None:
-            return
-        logs = sorted(b.output_dir.rglob("BuildTokens_*.log")) or sorted(b.output_dir.rglob(dh.STATUS_LOG))
-        if logs:
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(logs[-1])))
+    def open_path(self, path: str) -> None:
+        QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
     def open_viewer(self) -> None:
         b = self.current()
-        if b is not None and b.output_dir is not None:
-            self._launch("viewer", "AMPM Viewer", [str(b.output_dir)])
+        if b is not None and b.output_dir is not None \
+                and self._launch("viewer", "AMPM Viewer", [str(b.output_dir)]):
+            self.panel.confirm(b.key, "AMPM Viewer opened")
 
-    def _launch(self, which: str, label: str, args: list[str] | None = None) -> None:
-        program = getattr(self.settings, which)
-        if not program and which == "viewer":
+    def open_generator(self) -> None:
+        b = self.current()
+        if self._launch("generator", "DataHUB Generator") and b is not None:
+            self.panel.confirm(b.key, "DataHUB Generator opened")
+
+    def _launch(self, which: str, label: str, args: list[str] | None = None, quiet: bool = False) -> bool:
+        """Start DataHUB Generator (where Settings says) or AMPM Viewer (where
+        it's installed for whoever is signed in). Whether it started; if not,
+        says why (``quiet``: in the status bar only)."""
+        if which == "viewer":
             program = settings_mod.installed_viewer()
+            if not program:
+                need = ".".join(map(str, settings_mod.MIN_VIEWER))
+                chrome.tell(self, label, f"AMPM Viewer {need} or later isn't installed for "
+                            "this Windows user. Install it, then try again.")
+                return False
+        else:
+            program = getattr(self.settings, which)
         if not program or not Path(program).exists():
-            need = (f" {'.'.join(map(str, settings_mod.MIN_VIEWER))} or later"
-                    if which == "viewer" else "")
-            chrome.tell(self, label, f"{label}{need} wasn't found. Install it, "
-                        "or set where it is installed in Settings.")
+            if quiet:
+                self.statusBar().showMessage(f"{label} wasn't opened: set where it is installed "
+                                             "in Settings.", 15000)
+                return False
+            chrome.tell(self, label, f"{label} wasn't found. Set where it is installed in Settings.")
             self.open_settings()
-            return
+            return False
         if which == "viewer":
             problem = settings_mod.viewer_problem(program)
             if problem:
                 chrome.tell(self, label, problem)
-                return
+                return False
         if not launch.start(program, args or []):
             chrome.tell(self, label, f"{label} didn't start ({program}).")
+            return False
+        return True
 
     def open_settings(self) -> None:
         dlg = SettingsDialog(self.settings, self)
@@ -646,9 +702,10 @@ class MainWindow(QMainWindow):
         against the build, copied in under the build's names."""
         if b is None:
             return
-        if b.output_dir is None:
-            self.panel.refusal[b.key] = ("Create the output folder first", "")
-            self.panel.show_build(self.current())
+        if not b.set_up:
+            self.statusBar().showMessage(
+                "QuantAM files can be added once the build is set up for DataHUB" if b.status != "Printing"
+                else "QuantAM files can be added once the build has finished printing and is set up", 10000)
             return
         self.panel.refusal.pop(b.key, None)
         chosen: dict[str, Path] = {}
@@ -672,7 +729,7 @@ class MainWindow(QMainWindow):
                 pass
             else:
                 try:
-                    dh.place_quantam_file(src, b.output_dir, b.info, "csv")
+                    dh.place_quantam_file(src, b.output_dir, b.info, "csv", naming=b.naming)
                 except OSError as exc:
                     self.panel.refusal[b.key] = ("The parts CSV couldn't be copied", str(exc))
         stl_kind = "stl" if "stl" in chosen else "supports" if "supports" in chosen else None
@@ -688,13 +745,17 @@ class MainWindow(QMainWindow):
                 self._copy_stl(b, src, stl_kind)
         if refused and b.key not in self.panel.refusal:
             self.panel.refusal[b.key] = ("Not added", "; ".join(refused))
+        if b.status == "Ready for DataHUB" and b.key in self.panel.refusal:
+            # (no QuantAM card until it's exporting: said in the status bar)
+            title, text = self.panel.refusal.pop(b.key)
+            self.statusBar().showMessage(f"{title}: {text}" if text else title, 15000)
         self._rerun(b)
 
     def _copy_stl(self, b: dh.Build, src: Path, kind: str) -> None:
-        key, out, info = b.key, b.output_dir, b.info
+        key, out, info, naming = b.key, b.output_dir, b.info, b.naming
 
         def work(progress):
-            return dh.place_quantam_file(src, out, info, kind, progress=progress)
+            return dh.place_quantam_file(src, out, info, kind, progress=progress, naming=naming)
 
         def on_progress(done, total):
             self.panel.copying[key] = (done, total)
@@ -818,7 +879,7 @@ class MainWindow(QMainWindow):
         if saved is not None and head.restoreState(saved):
             self._name_fill.fill_on_show = False
         chain = []
-        for item in uistate.get_json(s, "list/sort", []) or []:
+        for item in uistate.get_json(s, "list/order", []) or []:   # ("list/sort" before 2026-12-10)
             try:
                 col, order = int(item[0]), Qt.SortOrder(int(item[1]))
             except (TypeError, ValueError, IndexError):
@@ -827,8 +888,8 @@ class MainWindow(QMainWindow):
                 chain.append((col, order))
         if chain:
             self.proxy.chain = chain[:5]
-            head.setSortIndicator(*chain[0])
-            self.proxy.sort(*chain[0])
+        head.setSortIndicator(*self.proxy.chain[0])
+        self.proxy.sort(*self.proxy.chain[0])
         self._saved_machine = str(s.value("list/machine", "") or "")
         key = uistate.get_json(s, "list/selected")
         if isinstance(key, list) and len(key) == 2:
@@ -841,7 +902,8 @@ class MainWindow(QMainWindow):
         s.setValue("window/size", self.normalGeometry().size()
                    if self.isMaximized() or self.isFullScreen() else self.size())
         s.setValue("list/header", self.table.horizontalHeader().saveState())
-        uistate.set_json(s, "list/sort", [[c, o.value] for c, o in self.proxy.chain])
+        uistate.set_json(s, "list/order", [[c, o.value] for c, o in self.proxy.chain])
+        s.remove("list/sort")
         s.setValue("list/machine", self.machine.currentText())
         uistate.set_json(s, "list/selected", list(self.selected_key) if self.selected_key else None)
         s.setValue("panel/width", self.split.sizes()[1] if self._panel_user else "")
@@ -886,6 +948,5 @@ class MainWindow(QMainWindow):
         self.save_ui()
         self.full.stop()
         self.quick.stop()
-        self.popup.close()
         self.pool.waitForDone(5000)
         super().closeEvent(e)

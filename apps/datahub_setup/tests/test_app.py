@@ -1,6 +1,6 @@
 """OHPAL DataHUB Setup on a fake input and output root (tests/tree.py): the
-list, sorting, the side panel's steps, Create, the paths popup, the QuantAM
-files, notifications and settings."""
+list, sorting, the side panel by status, setting a build up (its JobRef),
+renaming, the QuantAM files, notifications and settings."""
 from __future__ import annotations
 
 import sys
@@ -8,24 +8,36 @@ from pathlib import Path, PureWindowsPath
 
 import tree
 from datahub_setup import settings as sm
-from datahub_setup.model import CSV, JOB, MACHINE, STARTED, STATUS
+from datahub_setup.model import CSV, JOB, MACHINE, NAME, STARTED, STATUS
 from ohpal.ampm import datahub as dh
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QGuiApplication
 from PyQt6.QtWidgets import QFrame, QLabel, QPushButton
 
 
-def rows(w, col=JOB):
+def label(b) -> str:
+    """A build, for the tests: its JobRef once set up, else its .mtt's JR
+    (``JR350r``: the reprint of JR350's .mtt, not set up)."""
+    if b.set_up:
+        return b.jobref or "-"
+    return b.job + ("r" if b.job == "JR350" else "")
+
+
+def rows(w, col=None):
+    """Each row's label (see label), or its text in column ``col``."""
     p = w.proxy
+    if col is None:
+        return [label(w.model.builds[p.mapToSource(p.index(r, 0)).row()]) for r in range(p.rowCount())]
     return [p.index(r, col).data() for r in range(p.rowCount())]
 
 
 def key(w, job):
-    return next(b.key for b in w.model.builds if b.job == job)
+    return next(b.key for b in w.model.builds if label(b) == job)
 
 
 def texts(w):
-    return " | ".join(lab.text() for lab in w.panel.widget().findChildren(QLabel))
+    """The panel's text (without the places long names may wrap)."""
+    return " | ".join(lab.text() for lab in w.panel.widget().findChildren(QLabel)).replace("\u200b", "")
 
 
 def push(w, name) -> QPushButton:
@@ -34,122 +46,250 @@ def push(w, name) -> QPushButton:
     return found[0]
 
 
+def has(w, name) -> bool:
+    return any(x.objectName() == name for x in w.panel.widget().findChildren(QPushButton))
+
+
+def sections(w) -> list[str]:
+    return [f.property("section") for f in w.panel.widget().findChildren(QFrame, "Section")]
+
+
+DEFAULT = ["JR352", "JR350r", "JR351", "JR350", "JR331", "JR349", "JR347", "JR348", "JR299", "JR288"]
+
+
 def test_list(win):
+    """Grouped by status (Stalled, Incomplete and Exported at the bottom),
+    newest first in each. A build gets its JobRef when it's set up: until
+    then the Job cell is blank and Name is its build data folder's."""
     w = win
-    status = dict(zip(rows(w), rows(w, STATUS)))
-    assert status == {"JR352": "Printing", "JR351": "Not set up", "JR350": "Ready for DataHUB",
-                      "JR349": "Stalled", "JR348": "Exported", "JR347": "Incomplete",
-                      "JR331": "Exporting", "JR299": "Exported", "JR288": "Exported"}
-    assert rows(w) == ["JR352", "JR351", "JR350", "JR349", "JR348", "JR347", "JR331", "JR299", "JR288"]
+    assert rows(w) == DEFAULT
+    assert rows(w, STATUS) == ["Printing", "Not set up", "Not set up", "Ready for DataHUB", "Exporting",
+                               "Stalled", "Incomplete", "Exported", "Exported", "Exported"]
+    assert rows(w, JOB) == ["", "", "", "JR350", "JR331", "JR349", "JR347", "JR348", "JR299", "JR288"]
+    names = rows(w, NAME)
+    assert names[2].startswith("JR351_SP_Walls.mtt_") and names[3] == "Ti64_Coupons"
+    assert w.table.horizontalHeader().sortIndicatorSection() == STATUS
     assert set(rows(w, MACHINE)) == {"MAIN", "RBV"}
     machine = w.proxy.index(0, MACHINE)
     assert machine.data(Qt.ItemDataRole.ToolTipRole) == "Serial number 1QJ059"
     assert dict(zip(rows(w), rows(w, CSV)))["JR349"] == "✗", "another build's CSV"
     badged = {j for j, b in zip(rows(w), (w.proxy.index(r, JOB).data(Qt.ItemDataRole.UserRole + 3)
                                           for r in range(w.proxy.rowCount()))) if b}
-    assert badged == {"JR299"}, "JR331's clock is 11 h out: not a badge"
-    name = w.proxy.index(rows(w).index("JR288"), 2).data(Qt.ItemDataRole.ToolTipRole)
+    assert badged == {"JR299", "JR350r"}, "JR331's clock is 11 h out: not a badge"
+    name = w.proxy.index(rows(w).index("JR288"), NAME).data(Qt.ItemDataRole.ToolTipRole)
     assert "wasn't found" in name, "only in the output root"
-    assert w.counts.text() == "9 builds  ·  1 printing  ·  1 exporting  ·  1 stalled  ·  1 incomplete"
+    assert w.counts.text() == "10 builds  ·  1 printing  ·  1 exporting  ·  1 stalled  ·  1 incomplete"
     assert "GB free" in w.free_label.text()
 
 
 def test_sort_is_stable_and_kept(win):
     w = win
-    w.table.sortByColumn(STATUS, Qt.SortOrder.AscendingOrder)
-    assert rows(w) == ["JR352", "JR351", "JR350", "JR331", "JR349", "JR347", "JR348", "JR299", "JR288"], \
-        "workflow order; ties newest first (the previous sort)"
     w.table.sortByColumn(MACHINE, Qt.SortOrder.AscendingOrder)
-    assert rows(w) == ["JR351", "JR350", "JR331", "JR348", "JR352", "JR349", "JR347", "JR299", "JR288"], \
-        "by machine, then status, then newest first"
+    assert rows(w) == ["JR351", "JR350", "JR331", "JR348", "JR352", "JR350r", "JR349", "JR347", "JR299",
+                       "JR288"], "by machine, then status, then newest first"
     w.table.sortByColumn(MACHINE, Qt.SortOrder.DescendingOrder)
-    assert rows(w)[:4] == ["JR352", "JR349", "JR347", "JR299"], "only the clicked column reverses"
+    assert rows(w)[:4] == ["JR352", "JR350r", "JR349", "JR347"], "only the clicked column reverses"
     before = rows(w)
     w.rescan()
     assert rows(w) == before, "the order survives a refresh"
-    w.table.sortByColumn(STARTED, Qt.SortOrder.DescendingOrder)
-    assert rows(w)[0] == "JR352"
+    w.table.sortByColumn(JOB, Qt.SortOrder.AscendingOrder)
+    assert rows(w) == ["JR288", "JR299", "JR331", "JR347", "JR348", "JR349", "JR350",
+                       "JR352", "JR350r", "JR351"], "no JobRef yet: last"
+    w.table.sortByColumn(JOB, Qt.SortOrder.DescendingOrder)
+    assert rows(w) == ["JR350", "JR349", "JR348", "JR347", "JR331", "JR299", "JR288",
+                       "JR352", "JR350r", "JR351"], "and last the other way round too"
 
 
 def test_search_and_machine_filter(win):
     w = win
     w.search.setText("jr34")
-    assert rows(w) == ["JR349", "JR348", "JR347"]
+    assert rows(w) == ["JR349", "JR347", "JR348"]
     w.search.setText("cucr")
     assert rows(w) == ["JR347"]
+    w.search.setText("jr351")
+    assert rows(w) == ["JR351"], "found by its .mtt before it has a JobRef"
     w.search.setText("")
     w.machine.setCurrentText("MAIN")
-    assert rows(w) == ["JR351", "JR350", "JR348", "JR331"]
+    assert rows(w) == ["JR351", "JR350", "JR331", "JR348"]
 
 
-def test_steps_per_status(win):
+def test_panel_per_status(win):
+    """Printing: information only. Not set up: the setup page. Then the
+    build's information: the folders, the QuantAM files once it's
+    exporting, Open in AMPM Viewer once it's exported."""
     w = win
     w.select(key(w, "JR352"))
-    assert "Wait until the build has finished printing" in texts(w)
-    w.show_paths()
-    assert not w.popup.isVisible(), "no DataHUB while printing"
+    t = texts(w)
+    assert "Printing: 48 of 120</b> layers" in t and "finished printing" not in t
+    assert sections(w) == ["folders"] and not w.panel.widget().findChildren(QPushButton)
+    w.select(key(w, "JR351"))
+    assert sections(w) == ["folders"] and has(w, "SetUp")
+    b = w.current()
+    f = w.panel.fields
+    assert (f.jobref.text(), f.date.text(), f.name.text()) == ("JR351", f"{b.info.start_local:%Y%m%d}", "SP_Walls")
+    assert "Output folder" not in texts(w)
+    assert "JR351_SP_Walls.mtt" in texts(w), "the .mtt name"
+    w.select(key(w, "JR350"))
+    assert sections(w) == ["folders"] and has(w, "Generator") and not has(w, "Rename")
+    assert "Waiting for DataHUB" not in texts(w) and w.panel.fields is not None
+    facts = w.panel.widget().findChild(QFrame, "Facts")
+    assert w.panel.fields.jobref.parent() is facts, "the fields are in the facts"
+    gen = push(w, "Generator")
+    folders = w.panel.widget().findChildren(QFrame, "Section")[-1]
+    assert gen.mapTo(w.panel.widget(), gen.rect().topLeft()).y() > \
+        folders.mapTo(w.panel.widget(), folders.rect().bottomLeft()).y(), "at the bottom"
     w.select(key(w, "JR331"))
     t = texts(w)
-    assert "80 of 120" in t and "min left" in t and "another build" not in t
-    assert not [x for x in w.panel.widget().findChildren(QPushButton) if x.objectName() == "OpenViewer"], \
-        "not reached yet: the title only"
+    assert "Exporting: 80 of 120" in t and "min left" in t and "another build" not in t
+    assert sections(w) == ["folders", "quantam"] and not has(w, "OpenViewer") and not has(w, "Generator")
+    facts = w.panel.widget().findChild(QFrame, "Facts")
+    shown = {x.objectName(): x.text() for x in facts.findChildren(QLabel) if x.objectName().endswith("Text")}
+    assert shown == {"JobRefText": "JR331", "DateText": "20261110".replace("20261110", w.current().folder_date),
+                     "NameText": "LNC"}, "set up: the JobRef, date and name as text"
     w.select(key(w, "JR349"))
     t = texts(w)
-    assert "Stopped after layer 40" in t and "no progress for" in t and "0/12 parts" in t
+    assert "Stalled at 40 of 90 layers" in t and "Stopped after layer 40" in t and "0/12 parts" in t
     w.select(key(w, "JR347"))
     t = texts(w)
     assert "7 layers with no packets" in t and "12, 13, 40-44" in t
-    assert "Opens without the 7 missing layers" in t and push(w, "OpenViewer").isEnabled()
-    w.select(key(w, "JR350"))
-    assert "Waiting for DataHUB to start" in texts(w)
+    assert not has(w, "OpenViewer"), "not offered for an incomplete export"
+    w.select(key(w, "JR348"))
+    assert sections(w) == ["folders", "quantam"]
+    viewer = push(w, "OpenViewer")
+    others = [x for x in w.panel.widget().findChildren(QFrame, "Section")]
+    assert all(viewer.mapTo(w.panel.widget(), viewer.rect().topLeft()).y()
+               > f.mapTo(w.panel.widget(), f.rect().bottomLeft()).y() for f in others), "at the bottom"
+    assert not w.panel.widget().findChildren(QLabel, "JobRefEdit")
 
 
-def test_create_and_paths(win, qapp):
+def test_set_up(win):
+    """Ready for DataHUB makes the output folder from the JobRef (typed with
+    or without JR, leading zeros dropped), the date and the name."""
     w = win
-    b = next(x for x in w.model.builds if x.job == "JR351")
+    b = w.build_for(key(w, "JR351"))
     w.select(b.key)
-    want = dh.output_name(b.info)
-    assert w.panel.name_edit.text() == want and want.startswith("JR351_")
-    push(w, "Create").click()
+    w.panel.fields.jobref.setText("jr0360")
+    w.panel.fields.name.setText("Walls")
+    w.panel.fields.date.setText("2026-12-0x")
+    assert not push(w, "SetUp").isEnabled() and "written YYYYMMDD" in w.panel.fields.warning.text()
+    w.panel.fields.date.setText("20261201")
+    want = "JR360_20261201_Walls"
+    assert w.panel.fields.folder_name() == want
+    push(w, "SetUp").click()
     folder = Path(w.settings.output_root) / want
     assert (folder / b.info.path.name).is_file(), "the BuildStarted file copied in"
-    assert w.current().status == "Ready for DataHUB"
-    assert w.popup.isVisible(), "the paths popup opens after Create"
-    copy = next(x for x in w.popup.findChildren(QPushButton) if x.objectName() == "Copy2")
-    copy.click()
-    assert QGuiApplication.clipboard().text() == str(folder)
-    assert copy.text() == "Copied ✓"
-    # A name that's taken: refused, nothing changes.
-    w.popup.close()
-    other = next(x for x in w.model.builds if x.job == "JR352")
-    w.select(other.key)
-    w.panel.name_edit.setText(want)
+    nb = w.build_for(b.key)
+    assert nb.status == "Ready for DataHUB" and nb.jobref == "JR360" and label(nb) == "JR360"
+    assert w.current().key == b.key and sections(w) == ["folders"] and has(w, "Generator")
+    # Not a number: can't be used.
+    w.select(key(w, "JR350r"))
+    w.panel.fields.jobref.setText("35a")
+    assert not push(w, "SetUp").isEnabled() and "is a number" in w.panel.fields.warning.text()
+    # Blank: JRXXX, shown as a dash.
+    w.panel.fields.jobref.setText("")
+    push(w, "SetUp").click()
+    nb = w.build_for(key(w, "-"))
+    assert nb.output_dir.name.startswith("JRXXX_") and rows(w, JOB)[rows(w).index("-")] == "-"
+    assert not nb.badges, "a blank JobRef is never a repeat"
+
+
+def test_a_repeated_jobref(win):
+    """The reprint of JR350's .mtt: its JobRef is already used. The list and
+    the field say so at once; Ready for DataHUB asks first, and goes ahead if
+    told to; then both builds carry the warning."""
+    w = win
+    w.select(key(w, "JR350r"))
+    f = w.panel.fields
+    from datahub_setup import theme
+
+    amber = theme.C["warn_line"]
+    assert f.jobref.text() == "JR350" and amber in f.jobref.styleSheet(), "outlined"
+    assert "<b>JR350</b> already in use by JR350_" in f.warning.text()
+    assert "Repeated JobRef" not in texts(w), "the field says it: no second warning above"
+    w.answer = False
+    push(w, "SetUp").click()
+    assert w.asked == ["Use a repeated JobRef?"] and w.current().status == "Not set up"
+    f = w.panel.fields
+    f.jobref.setText("351")
+    assert amber not in f.jobref.styleSheet() and f.warning.isHidden(), "JR351 has no output folder yet"
+    f.jobref.setText("350")
+    w.answer = True
+    push(w, "SetUp").click()
+    assert w.current().status == "Ready for DataHUB" and w.current().jobref == "JR350"
+    both = [b for b in w.model.builds if b.jobref == "JR350"]
+    assert len(both) == 2 and all(any(m.startswith("Repeated JobRef: JR350 is also used by") for m in b.badges)
+                                  for b in both)
+    assert "Repeated JobRef" in texts(w), "set up: shown above with the other warnings"
+
+
+def test_rename_while_ready(win, qapp):
+    """Only while Ready for DataHUB: a new JobRef, date or name renames the
+    output folder as soon as it's entered (Enter, or leaving the field);
+    refused once AMPM Viewer or DataHUB has used it, the fields put back."""
     from unittest import mock
+
+    w = win
+
+    def enter(field, text):
+        field.setText(text)
+        field.editingFinished.emit()            # Enter, or focus leaving it
+        qapp.processEvents()                    # (the rename runs just after)
+
+    b = w.build_for(key(w, "JR350"))
+    w.select(b.key)
+    assert not has(w, "Rename"), "no button: it renames as you go"
+    enter(w.panel.fields.jobref, "361")
+    nb = w.build_for(b.key)
+    assert nb.output_dir.name == f"JR361_{b.info.start_local:%Y%m%d}_Ti64_Coupons"
+    assert not b.output_dir.exists() and "paste it again" in w.statusBar().currentMessage()
+    enter(w.panel.fields.date, "20261130")
+    enter(w.panel.fields.name, "Coupons")
+    nb = w.build_for(b.key)
+    assert nb.output_dir.name == "JR361_20261130_Coupons" and label(nb) == "JR361"
+    assert w.current().key == b.key and w.panel.fields.date.text() == "20261130"
+    # Not a date: nothing happens (the field says why).
+    enter(w.panel.fields.date, "30/11")
+    assert w.build_for(b.key).output_dir == nb.output_dir
+    w.select(key(w, "JR348"))
+    w.select(b.key)
+    # A repeated JobRef asks; said no: put back.
+    w.answer = False
+    enter(w.panel.fields.jobref, "348")
+    assert w.asked[-1] == "Use a repeated JobRef?" and w.panel.fields.jobref.text() == "JR361"
+    # Used by AMPM Viewer: refused, put back.
+    (nb.output_dir / "config.toml").write_text("")
+    with mock.patch("datahub_setup.chrome.tell") as told:
+        enter(w.panel.fields.jobref, "362")
+    assert told.called and "AMPM Viewer" in told.call_args[0][2]
+    assert w.build_for(b.key).output_dir == nb.output_dir and w.panel.fields.jobref.text() == "JR361"
+    w.select(key(w, "JR348"))
+    assert w.panel.fields is None, "not once DataHUB has exported into it"
+
+
+def test_a_folder_name_thats_taken(win):
+    from unittest import mock
+
+    w = win
+    b = w.build_for(key(w, "JR351"))
+    w.select(b.key)
+    (Path(w.settings.output_root) / w.panel.fields.folder_name()).mkdir()
     with mock.patch("datahub_setup.chrome.tell") as warn:
-        push(w, "Create").click()
+        push(w, "SetUp").click()
     assert warn.called and "already a folder" in warn.call_args[0][2]
     assert w.current().output_dir is None
 
 
-def test_popup_closes_when_the_export_starts(win, qapp):
+def test_quantam_files(win, tmp_path):
     from datetime import datetime, timezone
 
     w = win
-    w.select(key(w, "JR350"))
-    w.show_paths()
-    assert w.popup.isVisible()
-    out = w.current().output_dir
+    b = w.build_for(key(w, "JR350"))
+    out = b.output_dir
     now = datetime.now(timezone.utc)
     tree.logs(out, range(1, 3), finished=False, started=now, last=now)
     w.rescan()
-    assert w.current().status == "Exporting" and not w.popup.isVisible()
-
-
-def test_quantam_files(win, tmp_path):
-    w = win
-    b = next(x for x in w.model.builds if x.job == "JR350")
     w.select(b.key)
-    out = b.output_dir
+    assert w.current().status == "Exporting" and "quantam" in sections(w)
     # Another build's CSV: refused, nothing copied.
     wrong = tree.quantam_csv(tmp_path / "JR305_parts.csv", [(x + 3, y) for x, y in tree.PARTS])
     w.add_files(w.current(), [str(wrong)])
@@ -185,16 +325,29 @@ def test_quantam_files(win, tmp_path):
     assert "Not added" not in texts(w)
 
 
-def test_drop_before_the_folder_exists(win, tmp_path):
+def test_files_dropped_before_exporting(win, tmp_path):
+    """Refused until the build is set up; accepted while Ready for DataHUB
+    (no QuantAM card yet: a refusal is said in the status bar)."""
     w = win
+    csv = tree.quantam_csv(tmp_path / "p.csv")
     w.select(key(w, "JR351"))
-    w.add_files(w.current(), [str(tree.quantam_csv(tmp_path / "p.csv"))])
-    assert "Create the output folder first" in texts(w)
+    w.add_files(w.current(), [str(csv)])
+    assert "once the build is set up" in w.statusBar().currentMessage()
+    w.select(key(w, "JR352"))
+    w.add_files(w.current(), [str(csv)])
+    assert "finished printing" in w.statusBar().currentMessage()
+    b = w.build_for(key(w, "JR350"))
+    w.select(b.key)
+    w.add_files(w.current(), [str(csv)])
+    assert (b.output_dir / f"{dh.file_prefix(b.info)}_parts.csv").is_file()
+    (tmp_path / "notes.txt").write_text("x")
+    w.add_files(w.current(), [str(tmp_path / "notes.txt")])
+    assert w.statusBar().currentMessage().startswith("Not added: notes.txt")
 
 
 def test_notifications(win):
     w = win
-    b = next(x for x in w.model.builds if x.job == "JR331")
+    b = w.build_for(key(w, "JR331"))
     o = b.output_dir
     tree.packets(o, range(1, 121))
     from datetime import datetime, timezone
@@ -217,7 +370,36 @@ def test_scans_in_the_background(qapp, roots):
     while not w.model.builds and time.time() < deadline:
         qapp.processEvents()
         time.sleep(0.02)
-    assert len(w.model.builds) == 9 and w.checked.text().startswith("Checked ")
+    assert len(w.model.builds) == 10 and w.checked.text().startswith("Checked ")
+    w.close()
+
+
+def test_naming_settings(roots, qapp):
+    """The JobRef prefix, the no-JobRef text and the date format come from
+    Settings; folders named another way show a dash."""
+    from datahub_setup.settings_dialog import SettingsDialog
+    from datahub_setup.window import MainWindow
+
+    inp, out = roots
+    s = sm.Settings(input_root=str(inp), output_root=str(out), jobref_prefix="JR", date_format="YYYY-MM-DD")
+    w = MainWindow(s, threaded=False, auto=False)
+    w.rescan()
+    b = w.build_for(key(w, "JR351"))
+    w.select(b.key)
+    assert w.panel.fields.folder_name() == f"JR351_{b.info.start_local:%Y-%m-%d}_SP_Walls"
+    push(w, "SetUp").click()
+    assert w.build_for(b.key).jobref == "JR351"
+    dlg = SettingsDialog(s, w)
+    assert "JR324_2026-05-14_Ti0.5Cu_OHP" in dlg.example.text()
+    dlg.prefix.setText("J1")
+    assert "letters only" in dlg.example.text()
+    dlg.prefix.setText("job")
+    dlg.blank.setText("none")
+    dlg.date.setCurrentText("DDMMYYYY")
+    v = dlg.value()
+    assert (v.jobref_prefix, v.jobref_blank, v.date_format) == ("JOB", "NONE", "DDMMYYYY")
+    assert v.naming().output_name(b.info, "7", "x") == f"JOB7_{b.info.start_local:%d%m%Y}_x"
+    dlg.deleteLater()
     w.close()
 
 
@@ -229,6 +411,13 @@ def test_settings_saved_for_the_pc(roots, tmp_path):
     sm.save(s)
     again = sm.load()
     assert again.machine("X1") == "SPARE" and again.stall_minutes == 25
+    # Settings saved before the viewer and Monitor paths went: those are ignored.
+    import json
+
+    raw = json.loads(sm.path().read_text())
+    raw.update(viewer="C:/old/AMPM Viewer.exe", monitor="C:/DataHUB/Monitor.exe")
+    sm.path().write_text(json.dumps(raw))
+    assert sm.load().stall_minutes == 25 and "viewer" not in vars(sm.load())
 
 
 def test_installed_viewer(tmp_path, monkeypatch):
@@ -250,8 +439,8 @@ def test_installed_viewer(tmp_path, monkeypatch):
 
 
 def test_open_in_viewer(win, tmp_path, monkeypatch):
-    """Open in AMPM Viewer starts the viewer with the build's output folder:
-    the program set in Settings, else the one installed; neither: Settings."""
+    """Open in AMPM Viewer starts the viewer installed for whoever is signed
+    in, with the build's output folder; none installed: says so."""
     from unittest import mock
 
     from datahub_setup import launch
@@ -267,20 +456,15 @@ def test_open_in_viewer(win, tmp_path, monkeypatch):
     push(w, "OpenViewer").click()
     assert started == [(str(exe), [str(w.current().output_dir)])]
 
-    own = tmp_path / "mine.exe"
-    own.write_bytes(b"")
-    w.settings.viewer = str(own)
-    push(w, "OpenViewer").click()
-    assert started[-1][0] == str(own), "Settings wins"
+    assert not hasattr(w.settings, "viewer"), "no setting: it's found"
 
-    w.settings.viewer = ""
     monkeypatch.setattr(sm, "installed_viewer", lambda: "")
     opened = []
     monkeypatch.setattr(w, "open_settings", lambda: opened.append(True))
     with mock.patch("datahub_setup.chrome.tell") as info:
-        push(w, "OpenViewer").click()
-    assert info.called and "wasn't found" in info.call_args[0][2] and opened
-    assert len(started) == 2
+        w.open_viewer()                         # (the button says "opened" for a moment)
+    assert info.called and "isn't installed" in info.call_args[0][2] and not opened
+    assert len(started) == 1
 
 
 def test_started_programs_reset_pyinstaller(qapp, monkeypatch, tmp_path):
@@ -329,7 +513,7 @@ def test_viewer_must_be_2_6(win, tmp_path, monkeypatch):
     monkeypatch.setattr(launch, "start", lambda program, args: started.append(program) or True)
     exe = tmp_path / "OHPAL AMPM Viewer.exe"
     exe.write_bytes(b"")
-    w.settings.viewer = str(exe)
+    monkeypatch.setattr(sm, "installed_viewer", lambda: str(exe))
     w.select(key(w, "JR348"))
     version = {"v": (2, 5, 0, 0)}
     monkeypatch.setattr(sm, "file_version", lambda path: version["v"])
@@ -341,7 +525,7 @@ def test_viewer_must_be_2_6(win, tmp_path, monkeypatch):
 
     for ok in ((2, 6, 0, 0), (2, 6, 1, 0), (3, 0, 0, 0)):
         version["v"] = ok
-        push(w, "OpenViewer").click()
+        w.open_viewer()
     assert started == [str(exe)] * 3
 
     version["v"] = None                          # no version in the file
@@ -354,7 +538,7 @@ def test_viewer_must_be_2_6(win, tmp_path, monkeypatch):
 def test_own_title_bar(win, qapp):
     """No native window frame, as AMPM Viewer: the top row is the title bar,
     with Refresh and Settings as icons only and the window buttons; dialogs
-    and the paths popup are frameless cards; questions and notices are cards."""
+    are frameless cards; questions and notices are cards."""
     from datahub_setup import chrome
     from datahub_setup.settings_dialog import SettingsDialog
     from PyQt6.QtCore import QTimer
@@ -386,13 +570,6 @@ def test_own_title_bar(win, qapp):
     dlg = SettingsDialog(w.settings, w)
     assert dlg.windowFlags() & frameless and dlg.findChild(QToolButton, "CardClose") is None, "Cancel closes it"
     dlg.deleteLater()
-    w.select(key(w, "JR350"))
-    w.show_paths()
-    assert w.popup.windowFlags() & frameless and w.popup.windowFlags() & Qt.WindowType.WindowStaysOnTopHint
-    assert "JR350" in w.popup.title.text()
-    w.popup.findChild(QToolButton, "CardClose").click()
-    qapp.processEvents()
-    assert not w.popup.isVisible()
 
     def answer(accept: bool):
         def go():
@@ -439,15 +616,14 @@ def test_name_column_resizable_and_fills(win, qapp):
 
 def test_export_without_build_started(win, roots, qapp):
     """DataHUB run into a folder without the BuildStarted file: found from its
-    log, shown with its real status and a warning; one click copies the file
-    in. The Output folder card: the name (its full path as the tooltip), the
-    buttons on the line below."""
+    log, shown with its real status and a warning whose button copies the
+    file in; AMPM Viewer isn't offered until then."""
     from datetime import timedelta
 
     import tree
 
     w = win
-    b = next(x for x in w.model.builds if x.job == "JR351")
+    b = w.build_for(key(w, "JR351"))
     assert b.status == "Not set up"
     o = Path(roots[1]) / "JR351 exported by hand"
     o.mkdir()
@@ -456,29 +632,25 @@ def test_export_without_build_started(win, roots, qapp):
     tree.logs(o, range(1, 61), finished=True, started=now, last=now + timedelta(minutes=5),
               source=str(b.input_dir))
     w.rescan()
-    w.select(key(w, "JR351"))
+    w.select(b.key)
     b = w.current()
     assert b.status == "Exported" and b.output_dir == o and b.no_build_started
     assert b.badges[0].startswith("The output folder has no BuildStarted file")
-    card = next(c for c in w.panel.widget().findChildren(QFrame, "Step") if c.property("step_state") == "warn")
-    name = card.findChild(QLabel, "OutputName")
-    assert name.path == str(o) and name.toolTip().startswith(str(o))
-    copy_b, open_b = push(w, "CopyBuildStarted"), push(w, "OpenFolder")
-    assert "No BuildStarted file in it" not in texts(w), "the badge says it already"
-    assert not [x for x in w.panel.widget().findChildren(QPushButton) if x.objectName() == "OpenViewer"], \
-        "the viewer needs the BuildStarted file: not offered until it's copied in"
-    assert copy_b.mapTo(card, copy_b.rect().topLeft()).y() > name.mapTo(card, name.rect().topLeft()).y()
+    assert label(b) == "-", "a folder not named <JobRef>_<date>_<name>: no JobRef"
+    assert w.panel.widget().findChild(QLabel, "OutputFolderText").path == str(o)
+    copy_b = push(w, "CopyBuildStarted")
+    badge = copy_b.parent()
+    while badge is not None and badge.objectName() != "Callout":
+        badge = badge.parent()
+    assert badge.objectName() == "Callout" and "no BuildStarted file" in " ".join(
+        x.text() for x in badge.findChildren(QLabel)), "the button is in the warning"
+    assert not has(w, "OpenViewer"), "the viewer needs the BuildStarted file"
 
     copy_b.click()
     assert (o / b.info.path.name).is_file()
     b = w.current()
     assert not b.no_build_started and not b.badges
-    push(w, "OpenViewer")                                   # now offered
-    assert not [x for x in w.panel.widget().findChildren(QPushButton) if x.objectName() == "CopyBuildStarted"]
-    name, open_b = w.panel.widget().findChild(QLabel, "OutputName"), push(w, "OpenFolder")
-    assert name.path == str(o) and name.toolTip().startswith(str(o))
-    assert open_b.mapTo(w.panel.widget(), open_b.rect().topLeft()).y() > \
-        name.mapTo(w.panel.widget(), name.rect().topLeft()).y(), "Open folder on its own line"
+    assert has(w, "OpenViewer") and not has(w, "CopyBuildStarted")
 
 
 def test_tooltips(win):
@@ -494,7 +666,8 @@ def test_tooltips(win):
         row = rows(w).index(job)
         return w.proxy.index(row, col).data(tip)
 
-    assert cell("JR331", NAME) == "LNC_JR331_20260612.mtt", "the full .mtt name"
+    assert cell("JR331", NAME).endswith("\n.mtt: LNC_JR331_20260612.mtt"), "the full .mtt name"
+    assert cell("JR351", NAME) == "JR351_SP_Walls.mtt"
     assert cell("JR331", JOB).startswith("Build data: ") and "\nOutput: " in cell("JR331", JOB)
     assert cell("JR351", JOB).endswith("Output folder not made yet")
     assert "JR299" in rows(w) and cell("JR299", JOB).endswith("The same build is in 2 build data folders")
@@ -529,31 +702,6 @@ def test_printing_greyed_out(win):
     assert theme.bar_colour("Printing") == theme.C["dim"]
     text, fill = theme.PILL["Printing"]
     assert text != theme.PILL["Exporting"][0] and fill != theme.PILL["Exporting"][1]
-
-
-def test_viewer_step_title_is_the_button(win):
-    """Step 4: when the build can be opened, the button is the step's title
-    (one line, no title text besides it); until then, just the title."""
-    w = win
-
-    def step4():
-        return next(c for c in w.panel.widget().findChildren(QFrame, "Step")
-                    if "Open in AMPM Viewer" in " ".join(
-                        [x.text() for x in c.findChildren(QLabel)]
-                        + [x.text() for x in c.findChildren(QPushButton)]))
-
-    w.select(key(w, "JR348"))                       # Exported
-    card = step4()
-    assert [x.text() for x in card.findChildren(QPushButton)] == ["Open in AMPM Viewer"]
-    assert not [x for x in card.findChildren(QLabel) if x.text() == "Open in AMPM Viewer"]
-    w.select(key(w, "JR347"))                       # Incomplete: the button, and a note
-    card = step4()
-    assert card.findChildren(QPushButton) and "missing layers" in " ".join(
-        x.text() for x in card.findChildren(QLabel))
-    w.select(key(w, "JR351"))                       # Not set up: the title only
-    card = step4()
-    assert not card.findChildren(QPushButton)
-    assert [x.text() for x in card.findChildren(QLabel)][-1] == "Open in AMPM Viewer"
 
 
 def test_narrow_status_column_keeps_pills_inside(win, qapp):
@@ -725,7 +873,7 @@ def test_output_folder_shows_its_path(win):
 
     w = win
     w.select(key(w, "JR349"))
-    name = w.panel.widget().findChild(QLabel, "OutputName")
+    name = w.panel.widget().findChild(QLabel, "OutputFolderText")
     b = w.current()
     assert name.path == str(b.output_dir)
     assert str(b.output_dir.parent) in name.text().replace(BREAK, "")
@@ -736,3 +884,95 @@ def test_tooltips_wait(qapp):
     from PyQt6.QtWidgets import QStyle
 
     assert qapp.style().styleHint(QStyle.StyleHint.SH_ToolTip_WakeUpDelay) == theme.TOOLTIP_DELAY_MS > 700
+
+
+def test_action_buttons_say_they_are_done(win, qapp, monkeypatch, tmp_path):
+    """Ready for DataHUB, Open DataHUB Generator, Open in AMPM Viewer and Copy
+    BuildStarted file: the panel's action button says it's done, in green,
+    for a moment (clicks wait), then shows its next action. Ready for DataHUB
+    opens DataHUB Generator too, unless that's turned off in Settings."""
+    import time
+
+    from datahub_setup import launch, panel
+
+    monkeypatch.setattr(panel, "CONFIRM_MS", 150)
+    started = []
+    monkeypatch.setattr(launch, "start", lambda program, args: started.append(program) or True)
+    gen = tmp_path / "DataHUB Generator.exe"
+    gen.write_bytes(b"")
+    w = win
+    w.settings.generator = str(gen)
+    assert w.settings.open_generator, "on by default"
+
+    def settle(seconds=0.3):
+        t = time.time()
+        while time.time() - t < seconds:
+            qapp.processEvents()
+            time.sleep(0.01)
+
+    b = w.build_for(key(w, "JR351"))
+    w.select(b.key)
+    push(w, "SetUp").click()
+    qapp.processEvents()
+    go = push(w, "Generator")
+    assert go.text() == "✓  Output folder created  ·  DataHUB Generator opened"
+    assert not go.isEnabled(), "a second click waits"
+    assert started == [str(gen)], "Ready for DataHUB opened DataHUB Generator"
+    settle()
+    go = push(w, "Generator")
+    assert go.text() == "Open DataHUB Generator" and go.isEnabled()
+    go.click()
+    qapp.processEvents()
+    assert push(w, "Generator").text() == "✓  DataHUB Generator opened" and len(started) == 2
+    settle()
+
+    # Turned off: only the folder.
+    w.settings.open_generator = False
+    w.select(key(w, "JR350r"))
+    w.panel.fields.jobref.setText("399")
+    push(w, "SetUp").click()
+    qapp.processEvents()
+    assert push(w, "Generator").text() == "✓  Output folder created" and len(started) == 2
+    settle()
+
+    monkeypatch.setattr(sm, "installed_viewer", lambda: str(gen))
+    monkeypatch.setattr(sm, "file_version", lambda path: (2, 6, 1, 0))
+    w.select(key(w, "JR348"))
+    push(w, "OpenViewer").click()
+    qapp.processEvents()
+    assert push(w, "OpenViewer").text() == "✓  AMPM Viewer opened"
+    settle()
+    assert push(w, "OpenViewer").text() == "Open in AMPM Viewer"
+
+
+def test_open_generator_setting(roots, qapp):
+    from datahub_setup.settings_dialog import SettingsDialog
+
+    s = sm.load()
+    assert s.open_generator is True
+    dlg = SettingsDialog(s)
+    assert dlg.open_generator.isChecked()
+    dlg.open_generator.setChecked(False)
+    sm.save(dlg.value())
+    assert sm.load().open_generator is False
+    dlg.deleteLater()
+
+
+def test_done_animation_follows_windows(qapp, monkeypatch):
+    """The done state animates (colour, labels, tick over time), unless
+    Windows' animation effects are off: then it's shown still, all at once."""
+    from datahub_setup import panel, theme
+
+    go = panel.ActionButton("Open DataHUB Generator")
+    monkeypatch.setattr(theme, "animations_on", lambda: True)
+    start, settled = go.frame_at(0), go.frame_at(600)
+    assert start == (0.0, 1.0, 0.0, 0.0, 0.0), "starts as the button was"
+    assert settled == (1.0, 0.0, 1.0, 1.0, 0.0), "green, the done text and tick"
+    assert 0 < go.frame_at(200)[3] < 1, "the tick part drawn"
+    assert go.frame_at(panel.CONFIRM_MS)[4] == 1.0, "back to its action"
+    monkeypatch.setattr(theme, "animations_on", lambda: False)
+    assert go.frame_at(0) == go.frame_at(panel.CONFIRM_MS - 1) == settled, "still"
+    monkeypatch.setattr(theme.sys, "platform", "linux")
+    monkeypatch.undo()
+    assert theme.animations_on() is True, "off Windows: on"
+    go.deleteLater()

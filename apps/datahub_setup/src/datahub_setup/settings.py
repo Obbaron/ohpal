@@ -9,21 +9,27 @@ import sys
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
-from ohpal.ampm.datahub import DEFAULT_MACHINES
+from ohpal.ampm.datahub import DATE_FORMATS, DEFAULT_MACHINES, Naming
 
 
 @dataclass
 class Settings:
     input_root: str = "D:\\AMPM"
     output_root: str = "D:\\PROCESSED_DATA_ONLY_JRef_plus_date"
-    generator: str = ""          # DataHUB Generator's .exe
-    monitor: str = ""            # DataHUB Monitor's .exe
-    viewer: str = ""             # AMPM Viewer's .exe ('': the one installed, see installed_viewer)
+    generator: str = ""          # DataHUB Generator's .exe (AMPM Viewer is found: installed_viewer)
+    open_generator: bool = True  # Ready for DataHUB opens DataHUB Generator too
     stall_minutes: int = 10
     machines: dict = field(default_factory=lambda: dict(DEFAULT_MACHINES))
+    # Output folder names: <prefix><n>_<date>_<name> (see ohpal.ampm.datahub.Naming)
+    jobref_prefix: str = "JR"
+    jobref_blank: str = "XXX"    # the JobRef's place when a build has none: JRXXX
+    date_format: str = "YYYYMMDD"
 
     def machine(self, serial: str) -> str:
         return self.machines.get(serial) or serial
+
+    def naming(self) -> Naming:
+        return Naming(prefix=self.jobref_prefix, blank=self.jobref_blank, date=self.date_format)
 
 
 # AMPM Viewer's Windows setup (apps/ampm_viewer/installer/ampm-viewer.iss):
@@ -111,7 +117,7 @@ def viewer_problem(program: str) -> str | None:
         if sys.platform != "win32":
             return None
         return (f"{program} isn't AMPM Viewer {need} or later (it has no version "
-                f"number). Set the viewer in Settings.")
+                f"number). Reinstall AMPM Viewer.")
     if version[:3] < MIN_VIEWER:
         have = ".".join(map(str, version[:3]))
         return (f"AMPM Viewer {have} can't open builds from DataHUB Setup: it needs "
@@ -142,7 +148,26 @@ def load() -> Settings:
         s.stall_minutes = max(1, int(s.stall_minutes))
     except (TypeError, ValueError):
         s.stall_minutes = 10
+    d = Settings()
+    s.jobref_prefix = valid_prefix(s.jobref_prefix) or d.jobref_prefix
+    s.jobref_blank = valid_blank(s.jobref_blank) or d.jobref_blank
+    s.open_generator = s.open_generator is not False and s.open_generator not in (0, "false", "0")
+    if s.date_format not in DATE_FORMATS:
+        s.date_format = d.date_format
     return s
+
+
+def valid_prefix(text) -> str:
+    """A JobRef prefix: letters only, capitals (``JR``); "" if not."""
+    t = str(text or "").strip().upper()
+    return t if t.isalpha() and t.isascii() else ""
+
+
+def valid_blank(text) -> str:
+    """The blank JobRef's text after the prefix: letters, not a number
+    (``XXX``); "" if not."""
+    t = str(text or "").strip().upper()
+    return t if t.isalpha() and t.isascii() else ""
 
 
 def save(s: Settings) -> Path:

@@ -50,11 +50,20 @@ def dat_folder(root: Path, serial: str, start: datetime, mtt: str, layers: int, 
 
 
 def out_folder(root: Path, dat: Path, name: str) -> Path:
-    o = root / name
+    """An output folder with the build's BuildStarted file, named
+    ``<JR>_<startTime date>_<rest>`` from ``name`` (``JR350_Ti64_Coupons``)."""
+    jr, _, rest = name.partition("_")
+    start = _start_of(dat)
+    o = root / f"{jr}_{start.astimezone():%Y%m%d}_{rest}"
     o.mkdir(parents=True, exist_ok=True)
     src = next(dat.glob("BuildStarted*"))
     (o / src.name).write_bytes(src.read_bytes())
     return o
+
+
+def _start_of(dat: Path) -> datetime:
+    raw = json.loads(next(dat.glob("BuildStarted*")).read_text(encoding="utf-8"))
+    return datetime.fromisoformat(raw["version1"]["build"]["startTime"].replace("Z", "+00:00"))
 
 
 def packets(o: Path, layers) -> Path:
@@ -123,6 +132,8 @@ def make(base: Path) -> tuple[Path, Path]:
     dat_folder(inp, "1QJ059", at(0.2), "JR352_IN718_Lattice.mtt", 120, 48, ended=False)
     # Not set up
     dat_folder(inp, "1QHY97", at(1), "JR351_SP_Walls.mtt", 60, 60)
+    # Not set up: a reprint of JR350's .mtt (its JR is already used)
+    dat_folder(inp, "1QJ059", at(0.6), "JR350_Ti64_Coupons.mtt", 50, 50)
     # Ready for DataHUB
     d = dat_folder(inp, "1QHY97", at(2), "JR350_Ti64_Coupons.mtt", 50, 50)
     out_folder(out, d, "JR350_Ti64_Coupons")

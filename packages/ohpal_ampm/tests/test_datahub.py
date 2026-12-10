@@ -133,13 +133,42 @@ def test_reads_the_build_started_file(tmp_path):
     ("JR299_OHP_Ti-Sterling.mtt", "", "JR299_20260612_OHP_Ti-Sterling"),
     ("JR324_Ti0.5Cu_OHP.mtt", "", "JR324_20260612_Ti0.5Cu_OHP"),
     ("JR331_20250101_wrong_date.mtt", "", "JR331_20260612_wrong_date"),   # always startTime
-    ("OHP_test.mtt", "", "20260612_OHP_test"),
-    ("", "Some build folder", "20260612_Some build folder"),
+    ("OHP_test.mtt", "", "JRXXX_20260612_OHP_test"),              # no JobRef: JRXXX
+    ("", "Some build folder", "JRXXX_20260612_Some build folder"),
     ("jr12_a:b?.mtt", "", "JR12_20260612_a_b_"),
 ])
 def test_output_name(tmp_path, mtt, folder, want):
     info = dh.read_build_started(dhxml(tmp_path, mtt=mtt))
-    assert dh.output_name(info, folder) == want
+    assert dh.output_name(info, folder_name=folder) == want
+
+
+def test_jobrefs_as_typed():
+    n = dh.NAMING
+    for typed in ("324", "jr324", "JR324", "JR0324", "JRJR324", " jr 324 "):
+        assert n.normalise(typed) == "JR324", typed
+    assert n.normalise("") == "" and n.normalise("JRXXX") == "" and n.normalise("xxx") == ""
+    with pytest.raises(ValueError):
+        n.normalise("JR32a")
+
+
+def test_jobref_and_name_from_the_folder():
+    n = dh.NAMING
+    assert n.jobref_of("JR324_20260514_Ti0.5Cu_OHP") == "JR324"
+    assert n.name_of("JR324_20260514_Ti0.5Cu_OHP") == "Ti0.5Cu_OHP"
+    assert n.jobref_of("JR0324_20260514_x") == "JR324"        # older names count as JR324
+    assert n.jobref_of("JRXXX_20260514_x") == "" and n.name_of("JRXXX_20260514_x") == "x"
+    assert n.jobref_of("JR331_LNC") == "JR331" and n.name_of("JR331_LNC") == "LNC"
+    assert n.jobref_of("20260612_OHP_test") == "" and n.name_of("20260612_OHP_test") == "20260612_OHP_test"
+    assert n.jobref_of("JR324abc") == ""
+
+
+def test_naming_from_settings(tmp_path):
+    info = dh.read_build_started(dhxml(tmp_path, mtt="J324_Ti.mtt"))
+    n = dh.Naming(prefix="J", blank="000", date="YYYY-MM-DD")
+    assert n.output_name(info) == "J324_2026-06-12_Ti"
+    assert n.output_name(info, "") == "J000_2026-06-12_Ti"
+    assert n.jobref_of("J324_2026-06-12_Ti") == "J324" and n.name_of("J324_2026-06-12_Ti") == "Ti"
+    assert n.normalise("j0324") == "J324" and n.example() == "J324_2026-05-14_Ti0.5Cu_OHP"
 
 
 def test_a_date_in_the_name_uses_local_time(tmp_path):
@@ -426,3 +455,76 @@ def test_place_quantam_files(tmp_path):
     dh.place_quantam_file(stl(tmp_path / "plate.stl"), o, info, "stl")
     assert sorted(p.name for p in o.glob("*.stl")) == ["JR331_20260612_fullplate.stl"]
     assert not list(o.glob("*.part"))
+
+
+# ---------------------------------------------------------------- JobRefs
+def test_a_reprint_is_its_own_build_and_a_repeated_jobref_is_flagged(tmp_path):
+    """The same .mtt printed twice: two builds, each with its own folder; only
+    a JobRef used by two output folders is flagged, on both."""
+    a = dat_build(tmp_path / "in")
+    b = dat_build(tmp_path / "in", "1QHY97/LNC_JR331_20260612.mtt_14_06_2026-09_00_00",
+                  start=START + timedelta(days=2))
+    output(tmp_path / "out", a)
+    builds = dh.scan(tmp_path / "in", tmp_path / "out", now=NOW)
+    assert len(builds) == 2
+    by_dir = {x.input_dir: x for x in builds}
+    assert by_dir[a].jobref == "JR331" and by_dir[b].jobref == ""
+    assert not by_dir[a].badges, "the first print's JobRef is its own"
+    assert by_dir[b].badges == [("Repeated JobRef: JR331, from its .mtt, is already used by "
+                                 "JR331_20260612_LNC; give it its own when setting it up")]
+    assert by_dir[b].data_name == b.name and by_dir[b].suggested_jobref() == "JR331"
+    output(tmp_path / "out", b, name="JR331_20260614_LNC")
+    builds = dh.scan(tmp_path / "in", tmp_path / "out", now=NOW)
+    for x in builds:
+        assert any(m.startswith("Repeated JobRef: JR331 is also used by") for m in x.badges), x.badges
+    # A folder with no build of its own counts too; a blank JobRef never does.
+    (tmp_path / "out" / "JR331_20200101_old").mkdir()
+    (tmp_path / "out" / "JR331_20260614_LNC").rename(tmp_path / "out" / "JRXXX_20260614_LNC")
+    by_dir = {x.input_dir: x for x in dh.scan(tmp_path / "in", tmp_path / "out", now=NOW)}
+    assert any("JR331_20200101_old" in m for m in by_dir[a].badges)
+    assert by_dir[b].jobref == "" and not by_dir[b].badges
+
+
+def test_renaming_an_output_folder(tmp_path):
+    """A new JobRef and name rename the folder and its QuantAM files; refused
+    once DataHUB or AMPM Viewer has used it."""
+    d = dat_build(tmp_path / "in")
+    o = output(tmp_path / "out", d)
+    (o / "JR331_20260612_parts.csv").write_text("x")
+    (o / "notes.txt").write_text("x")
+    b = one(tmp_path / "in", tmp_path / "out", now=NOW)
+    new = dh.rename_output_folder(b, "360", "LNC_repeat")
+    assert new.name == "JR360_20260612_LNC_repeat" and not o.exists()
+    assert sorted(p.name for p in new.iterdir() if not p.name.startswith("Build")) == [
+        "JR360_20260612_parts.csv", "notes.txt"]
+    b = one(tmp_path / "in", tmp_path / "out", now=NOW)
+    assert (b.jobref, b.folder_name, b.folder_date) == ("JR360", "LNC_repeat", "20260612")
+    new = dh.rename_output_folder(b, "JR360", "LNC_repeat", "20260601")
+    assert new.name == "JR360_20260601_LNC_repeat" and (new / "JR360_20260601_parts.csv").is_file()
+    b = one(tmp_path / "in", tmp_path / "out", now=NOW)
+    assert b.folder_date == "20260601"
+    with pytest.raises(ValueError, match="written YYYYMMDD"):
+        dh.rename_output_folder(b, "JR360", "x", "2026-06-01")
+    assert dh.rename_output_folder(b, "", "LNC").name == "JRXXX_20260612_LNC"
+    b = one(tmp_path / "in", tmp_path / "out", now=NOW)
+    (tmp_path / "out" / "JR400_20260612_LNC").mkdir()
+    with pytest.raises(FileExistsError):
+        dh.rename_output_folder(b, "JR400", "LNC")
+    (b.output_dir / "config.toml").write_text("")
+    with pytest.raises(dh.FolderInUse, match="AMPM Viewer"):
+        dh.rename_output_folder(b, "JR401", "LNC")
+    (b.output_dir / "config.toml").unlink()
+    packets(b.output_dir, [1])
+    with pytest.raises(dh.FolderInUse, match="DataHUB"):
+        dh.rename_output_folder(b, "JR401", "LNC")
+
+
+def test_quantam_files_take_the_folders_jobref(tmp_path):
+    d = dat_build(tmp_path / "in")
+    o = output(tmp_path / "out", d, name="JR360_20260612_LNC")
+    src = tmp_path / "a.csv"
+    src.write_text("x")
+    info = dh.read_build_started(next(d.glob("BuildStarted*")))
+    assert dh.place_quantam_file(src, o, info, "csv").name == "JR360_20260612_parts.csv"
+    o2 = output(tmp_path / "out", d, name="JR361_20260101_LNC")
+    assert dh.place_quantam_file(src, o2, info, "csv").name == "JR361_20260101_parts.csv", "the folder's date"

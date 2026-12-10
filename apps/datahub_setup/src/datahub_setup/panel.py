@@ -1,15 +1,35 @@
-"""The selected build: title, badges, facts, and a card per step (output
-folder, DataHUB export, QuantAM files, AMPM Viewer). The panel shows; the
-window acts on its signals."""
+"""The selected build, by where it is: printing (information only), not set
+up (a setup page: its JobRef and name), then its information with the folders,
+the QuantAM files and AMPM Viewer as they apply. The panel shows; the window
+acts on its signals."""
 from __future__ import annotations
 
 import html
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ohpal.ampm.datahub import Build, format_layers
-from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QKeySequence
+from ohpal.ampm.datahub import Build, Naming, format_layers
+from PyQt6.QtCore import (
+    QLineF,
+    QObject,
+    QPointF,
+    QRectF,
+    QSize,
+    Qt,
+    QTimer,
+    QVariantAnimation,
+    pyqtSignal,
+)
+from PyQt6.QtGui import (
+    QColor,
+    QFont,
+    QKeySequence,
+    QPainter,
+    QPainterPath,
+    QPalette,
+    QPen,
+)
 from PyQt6.QtWidgets import (
     QApplication,
     QFrame,
@@ -21,6 +41,7 @@ from PyQt6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -53,6 +74,18 @@ def row(*widgets, stretch_at: int | None = None) -> QWidget:
         h.addWidget(x, 1 if i == stretch_at else 0)
     if stretch_at is None:
         h.addStretch(1)
+    return w
+
+
+def right(*widgets) -> QWidget:
+    """Buttons on a line of their own, to the right (as in every card)."""
+    w = QWidget()
+    h = QHBoxLayout(w)
+    h.setContentsMargins(0, 0, 0, 0)
+    h.setSpacing(8)
+    h.addStretch(1)
+    for x in widgets:
+        h.addWidget(x)
     return w
 
 
@@ -100,39 +133,22 @@ def progress(done: int, total: int, colour: str) -> QProgressBar:
     return bar
 
 
-def step_card(n: int, title: str, state: str, body: QWidget | None = None,
-              head: QWidget | None = None) -> QFrame:
-    """A numbered step: done / current / waiting / optional / warn / bad.
-    ``head`` (a button, say) takes the title's place."""
-    C = theme.C
+def section(title: str, body: QWidget | None = None, name: str = "") -> QFrame:
+    """A card: a title and what's under it."""
     card = QFrame()
-    card.setObjectName("Step")
-    border = {"current": C["accent"], "warn": C["warn_line"], "bad": C["bad_line"]}.get(state, C["border"])
-    card.setStyleSheet(f"#Step {{ background: palette(base); border: 1px solid {border}; border-radius: 8px; }}")
-    lay = QHBoxLayout(card)
-    lay.setContentsMargins(14, 12, 14, 12)
-    lay.setSpacing(12)
-    mark = QLabel({"done": "✓", "warn": "!", "bad": "!"}.get(state, str(n)))
-    mark.setFixedSize(26, 26)
-    mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    fg, bg = {"done": (C["ok"], C["ok_bg"]), "current": ("#ffffff", C["accent"]),
-              "warn": (C["warn"], C["warn_bg"]), "bad": (C["bad"], C["bad_bg"])}.get(
-        state, (C["muted"], C["badge_bg"]))
-    mark.setStyleSheet(f"background:{bg}; color:{fg}; border-radius:13px; font-weight:600;")
-    # Beside a lone button the number sits level with it; else at the top.
-    lay.addWidget(mark, 0, Qt.AlignmentFlag.AlignVCenter if head is not None and body is None
-                  else Qt.AlignmentFlag.AlignTop)
-    col = QVBoxLayout()
-    col.setSpacing(6)
-    if head is None:
-        head = QLabel(title)
-        head.setStyleSheet("font-size: 14px; font-weight: 600;"
-                           + (f"color: {C['muted']};" if state == "waiting" else ""))
+    card.setObjectName("Section")
+    card.setStyleSheet(f"#Section {{ background: palette(base); border: 1px solid {theme.C['border']};"
+                       " border-radius: 8px; }")
+    if name:
+        card.setProperty("section", name)
+    col = QVBoxLayout(card)
+    col.setContentsMargins(14, 12, 14, 12)
+    col.setSpacing(8)
+    head = QLabel(title)
+    head.setStyleSheet("font-size: 14px; font-weight: 600;")
     col.addWidget(head)
     if body is not None:
         col.addWidget(body)
-    lay.addLayout(col, 1)
-    card.setProperty("step_state", state)
     return card
 
 
@@ -140,6 +156,7 @@ def _when(t: datetime | None) -> str:
     return t.astimezone().strftime("%d %b %H:%M") if t else ""
 
 
+CONFIRM_MS = 1650     # how long an action button says it's done before its next action
 BREAK = "\u200b"      # zero-width space: where a long path may wrap
 
 
@@ -197,14 +214,301 @@ class DropArea(QLabel):
         self.linkActivated.connect(lambda _l: self.browse.emit())
 
 
+def tool_button(icon: str, tip: str, name: str = "") -> QToolButton:
+    b = QToolButton()
+    b.setIcon(theme.icon(icon, theme.C["text"], 16))
+    b.setIconSize(QSize(16, 16))
+    b.setAutoRaise(True)
+    b.setToolTip(tip)
+    if name:
+        b.setObjectName(name)
+    return b
+
+
+class PathRow(QWidget):
+    """A folder: its label, its full path, and Copy and Open icons."""
+
+    open = pyqtSignal(str)
+    copied = pyqtSignal(str)
+
+    def __init__(self, label: str, path: Path | None, missing: str = "", name: str = "") -> None:
+        super().__init__()
+        if name:
+            self.setObjectName(name)
+        g = QGridLayout(self)
+        g.setContentsMargins(0, 0, 0, 0)
+        g.setHorizontalSpacing(4)
+        g.setVerticalSpacing(2)
+        g.addWidget(_muted(label, wrap=False), 0, 0, 1, 3)
+        if path is None:
+            lab = QLabel(missing)
+            lab.setStyleSheet(f"color: {theme.C['warn']}; font-weight: 600;")
+            lab.setWordWrap(True)
+            g.addWidget(lab, 1, 0)
+            g.setColumnStretch(0, 1)
+            return
+        self.path = PathLabel(path)
+        self.path.setObjectName((name or "Path") + "Text")
+        copy_b = tool_button("copy", f"Copy the path ({label})", (name or "Path") + "Copy")
+        open_b = tool_button("folder-open", "Open in Explorer", (name or "Path") + "Open")
+        copy_b.clicked.connect(lambda: (self.path.copy(), self.copied.emit(label)))
+        open_b.clicked.connect(lambda: self.open.emit(str(path)))
+        g.addWidget(self.path, 1, 0)
+        g.addWidget(copy_b, 1, 1, Qt.AlignmentFlag.AlignTop)
+        g.addWidget(open_b, 1, 2, Qt.AlignmentFlag.AlignTop)
+        g.setColumnStretch(0, 1)
+
+
+class JobRefFields(QObject):
+    """The JobRef (typed with or without its prefix), the date and the name
+    an output folder is named from, as lines of the build's facts (see
+    :meth:`place`), with a warning under them when the JobRef is already used
+    in the output root, or the JobRef or date can't be used."""
+
+    changed = pyqtSignal()
+    submit = pyqtSignal()              # Enter in a field
+    left = pyqtSignal()                # Enter, or a changed field left
+
+    def __init__(self, b: Build, naming: Naming, users, jobref: str, date: str, name: str,
+                 parent=None) -> None:
+        super().__init__(parent)
+        self.b, self.naming, self.users = b, naming, users
+        self.jobref = self._edit(jobref, "JobRefEdit")
+        self.jobref.setPlaceholderText(naming.blank_jobref)
+        self.date = self._edit(date, "DateEdit")
+        self.date.setPlaceholderText(naming.date)
+        self.date.setToolTip(f"The date in the folder's name ({naming.date}); the day the print started")
+        self.name = self._edit(name, "NameEdit")
+        self.warning = QLabel()
+        self.warning.setObjectName("JobRefWarning")
+        self.warning.setWordWrap(True)
+        self._update()
+
+    def _edit(self, text: str, obj: str) -> QLineEdit:
+        e = QLineEdit(text)
+        e.setObjectName(obj)
+        e.textChanged.connect(self._update)
+        e.returnPressed.connect(self.submit)
+        e.editingFinished.connect(self.left)
+        return e
+
+    def edits(self) -> list[QLineEdit]:
+        return [self.jobref, self.date, self.name]
+
+    def setToolTip(self, tip: str) -> None:
+        for e in (self.jobref, self.name):
+            e.setToolTip(tip)
+
+    def place(self, g: QGridLayout, row: int) -> None:
+        """Into the facts grid: labels on ``row``, the fields under them
+        (JobRef, Date, then Name across the rest), the warning under those."""
+        g.addWidget(_muted("JobRef", wrap=False), row, 0)
+        g.addWidget(_muted("Date", wrap=False), row, 1)
+        g.addWidget(_muted("Name", wrap=False), row, 2, 1, 2)
+        g.addWidget(self.jobref, row + 1, 0)
+        g.addWidget(self.date, row + 1, 1)
+        g.addWidget(self.name, row + 1, 2, 1, 2)
+        g.addWidget(self.warning, row + 2, 0, 1, 4)
+
+    def value(self) -> tuple[str, str, str]:
+        """(JobRef as typed, name, date)."""
+        return self.jobref.text(), self.name.text().strip(), self.date.text().strip()
+
+    def _problems(self) -> tuple[str, str]:
+        """Why the JobRef, and the date, can't be used ("" for fine)."""
+        out = []
+        for check, e in ((self.naming.normalise, self.jobref), (self.naming.normalise_date, self.date)):
+            try:
+                check(e.text())
+                out.append("")
+            except ValueError as exc:
+                out.append(str(exc))
+        return out[0], out[1]
+
+    def problem(self) -> str:
+        """Why these can't be used ("" if they can)."""
+        return next((x for x in self._problems() if x), "")
+
+    def repeats(self) -> list[str]:
+        """The other output folders already using this JobRef."""
+        try:
+            jr = self.naming.normalise(self.jobref.text())
+        except ValueError:
+            return []
+        own = self.b.output_dir.name if self.b.output_dir is not None else None
+        return [n for n in self.users(jr) if n != own] if jr else []
+
+    def folder_name(self) -> str:
+        jr, name, date = self.value()
+        try:
+            return self.naming.output_name(self.b.info, jr, name, date=date)
+        except ValueError:
+            return ""
+
+    def _update(self, *_a) -> None:
+        C = theme.C
+        bad_jr, bad_date = self._problems()
+        used = self.repeats()
+        for e, line in ((self.jobref, C["bad"] if bad_jr else C["warn_line"] if used else ""),
+                        (self.date, C["bad"] if bad_date else ""), (self.name, "")):
+            e.setStyleSheet(f"QLineEdit {{ border:1px solid {line or C['drop_line']}; border-radius:5px;"
+                            " padding:4px 7px; background: palette(base); }")
+        bad = bad_jr or bad_date
+        if bad:
+            self.warning.setText(f"<span style='color:{C['bad']}'>⚠&nbsp; {html.escape(bad)}</span>")
+        elif used:
+            jr = self.naming.normalise(self.jobref.text())
+            self.warning.setText(f"<span style='color:{C['warn']}'>⚠&nbsp; <b>{jr}</b> already in use by "
+                                 f"{html.escape(', '.join(used))}</span>")
+        else:
+            self.warning.setText("")
+        self.warning.setVisible(bool(bad or used))
+        self.changed.emit()
+
+
+def _mix(a: QColor, b: QColor, t: float) -> QColor:
+    t = min(max(t, 0.0), 1.0)
+    return QColor(round(a.red() + (b.red() - a.red()) * t), round(a.green() + (b.green() - a.green()) * t),
+                  round(a.blue() + (b.blue() - a.blue()) * t))
+
+
+def _ramp(ms: float, start: float, end: float) -> float:
+    """0 before ``start``, 1 after ``end``, eased in between."""
+    if ms <= start:
+        return 0.0
+    if ms >= end:
+        return 1.0
+    x = (ms - start) / (end - start)
+    return x * x * (3 - 2 * x)
+
+
+class ActionButton(QPushButton):
+    """The panel's main action, full width. :meth:`confirm` says the action
+    is done: the button blends to green as its label fades into the done
+    text, a tick draws itself in, it holds, then it blends back to (maybe a
+    new) action. Clicks wait till it's back. With Windows' animation effects
+    turned off (theme.animations_on), it shows the done state, still, for
+    the same time."""
+
+    # The timeline (ms): colour in, old label out, done text in, tick drawn,
+    # hold, then back.
+    COLOUR_IN, OLD_OUT, DONE_IN, TICK = (0, 180), (0, 120), (90, 260), (140, 420)
+    BACK = 250
+
+    def __init__(self, text: str) -> None:
+        super().__init__(text)
+        self.setProperty("primary", True)
+        self.setMinimumHeight(40)
+        self.setStyleSheet("font-size: 14px;")
+        self.anim: QVariantAnimation | None = None
+        self._from = self._done = self._next = ""
+
+    def confirm(self, done: str, total_ms: int, elapsed_ms: float = 0, from_text: str = "") -> None:
+        """Play the done state (``elapsed_ms`` in already: the panel was
+        rebuilt part way), from ``from_text`` (the label before; default its
+        own) back to its own label."""
+        self._next = self.text()
+        self._from = from_text or self._next
+        self._done = done
+        self.setText(f"✓  {done}")          # (what it says: tests, screen readers)
+        self.setEnabled(False)
+        self.anim = QVariantAnimation(self)
+        self.anim.setStartValue(0.0)
+        self.anim.setEndValue(float(total_ms))
+        self.anim.setDuration(max(1, int(total_ms)))
+        self.anim.valueChanged.connect(lambda _v: self.update())
+        self.anim.finished.connect(self._finished)
+        self.anim.start()
+        if elapsed_ms > 0:
+            self.anim.setCurrentTime(min(int(elapsed_ms), int(total_ms)))
+        self.update()
+
+    def _finished(self) -> None:
+        self.anim = None
+        self.setText(self._next)
+        self.setEnabled(True)
+        self.update()
+
+    def frame_at(self, ms: float) -> tuple[float, float, float, float, float]:
+        """At ``ms`` in: (how green, the old label's, the done text's
+        opacity, how much of the tick is drawn, the next label's opacity)."""
+        if not theme.animations_on():
+            return 1.0, 0.0, 1.0, 1.0, 0.0
+        total = float(self.anim.endValue()) if self.anim is not None else float(CONFIRM_MS)
+        back_at = total - self.BACK
+        back = _ramp(ms, back_at, total)
+        return (_ramp(ms, *self.COLOUR_IN) * (1 - back), 1 - _ramp(ms, *self.OLD_OUT),
+                _ramp(ms, *self.DONE_IN) * (1 - _ramp(ms, back_at, back_at + 120)),
+                _ramp(ms, *self.TICK), _ramp(ms, back_at + 80, total))
+
+    def paintEvent(self, e) -> None:
+        if self.anim is None:
+            super().paintEvent(e)
+            return
+        colour_t, old_a, done_a, tick_t, next_a = self.frame_at(float(self.anim.currentValue() or 0.0))
+        blue, green = self.palette().color(QPalette.ColorRole.Highlight), QColor(theme.C["ok"])
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(_mix(blue, green, colour_t))
+        p.drawRoundedRect(r, 4, 4)
+        f = QFont(self.font())
+        f.setWeight(QFont.Weight.DemiBold)
+        p.setFont(f)
+        white = QColor("#ffffff")
+        fm = p.fontMetrics()
+
+        def label(text: str, alpha: float, dx: float = 0) -> None:
+            if alpha <= 0:
+                return
+            c = QColor(white)
+            c.setAlphaF(alpha)
+            p.setPen(c)
+            p.drawText(r.translated(dx, 0), Qt.AlignmentFlag.AlignCenter, text)
+
+        label(self._from, old_a)
+        label(self._next, next_a)
+        if done_a > 0:
+            tick_w = 14 + 8
+            dx = tick_w / 2
+            label(self._done, done_a, dx)
+            x0 = r.center().x() - fm.horizontalAdvance(self._done) / 2 + dx - tick_w
+            y = r.center().y()
+            pts = [QPointF(x0, y), QPointF(x0 + 4.5, y + 4.5), QPointF(x0 + 13, y - 5)]
+            path = QPainterPath(pts[0])
+            first = QLineF(pts[0], pts[1]).length()
+            second = QLineF(pts[1], pts[2]).length()
+            drawn = tick_t * (first + second)
+            if drawn <= first:
+                path.lineTo(QLineF(pts[0], pts[1]).pointAt(drawn / first))
+            else:
+                path.lineTo(pts[1])
+                path.lineTo(QLineF(pts[1], pts[2]).pointAt((drawn - first) / second))
+            c = QColor(white)
+            c.setAlphaF(done_a)
+            pen = QPen(c, 2.2)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            p.setPen(pen)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            if drawn > 0:
+                p.drawPath(path)
+        p.end()
+
+
 class DetailPanel(QScrollArea):
-    create = pyqtSignal(str)            # the folder name
-    paths = pyqtSignal()
+    """The selected build. Printing: what's printed so far, nothing to do yet.
+    Not set up: a setup page (its JobRef and name, then Ready for DataHUB).
+    From Ready for DataHUB on: its information, the folders, the QuantAM files
+    once it's exporting, and Open in AMPM Viewer once it's exported."""
+
+    set_up = pyqtSignal(str, str, str)  # JobRef as typed, name, date: make the output folder
+    rename = pyqtSignal(str, str, str)  # JobRef as typed, name, date: rename it (Ready only)
     generator = pyqtSignal()
-    monitor = pyqtSignal()
-    open_folder = pyqtSignal()
+    open_path = pyqtSignal(str)
+    copied = pyqtSignal(str)            # which path was copied
     copy_started = pyqtSignal()         # copy the BuildStarted file into the output folder
-    open_log = pyqtSignal()
     viewer = pyqtSignal()
     browse = pyqtSignal()
     dropped = pyqtSignal(list)          # file paths
@@ -219,7 +523,12 @@ class DetailPanel(QScrollArea):
         self.build: Build | None = None
         self.refusal: dict = {}         # build key -> (title, text): the last refused file
         self.copying: dict = {}         # build key -> (done, total): a file being copied in
-        self.name_edit: QLineEdit | None = None
+        self.users = lambda _jr: []     # JobRef -> the output folders using it (the window's)
+        self.fields: JobRefFields | None = None
+        self.action: QPushButton | None = None     # the panel's main button, if it has one
+        self.confirming: dict = {}      # build key -> (text, until): its action button says it's done
+        self._renaming = False
+        self._shown = None
         self.show_build(None)
 
     # -- drops anywhere on the panel ----------------------------------------
@@ -238,40 +547,54 @@ class DetailPanel(QScrollArea):
             e.acceptProposedAction()
 
     # -- content ---------------------------------------------------------------
-    def show_build(self, b: Build | None) -> None:
-        keep_name = None
-        if self.name_edit is not None and self.build is not None and b is not None and b.key == self.build.key:
-            keep_name = self.name_edit.text()
-        self.build = b
-        self.name_edit = None
+    def _state(self, b: Build | None):
+        """What the panel shows of ``b``: unchanged, it isn't rebuilt (so a
+        refresh doesn't take away what's being typed)."""
+        if b is None:
+            return None
+        e = b.export
+        return (b.key, b.status, b.output_dir, b.input_dir, b.done, b.total, tuple(b.badges),
+                tuple(b.missing), b.stall_note, b.eta and round(b.eta.total_seconds() / 60),
+                b.no_build_started, e and (e.parts_csv, e.stl, e.datastore, e.last_update),
+                b.csv_check, self.refusal.get(b.key), self.copying.get(b.key))
+
+    def show_build(self, b: Build | None, force: bool = False, reset: bool = False) -> None:
+        """Show ``b`` (rebuilt only when what's shown has changed, or
+        ``force``); ``reset`` puts the JobRef fields back to the build's own."""
+        state = self._state(b)
+        if not force and state is not None and state == self._shown:
+            self.build = b
+            return
+        keep = None
+        same = self.build is not None and b is not None and b.key == self.build.key
+        if self.fields is not None and same and not reset and b.output_dir == self.build.output_dir:
+            keep = self.fields.value()
+        # The field being typed in keeps the focus (Tab after a rename, say).
+        focused = QApplication.focusWidget()
+        refocus = (focused.objectName() if same and self.fields is not None and focused is not None
+                   and focused in self.fields.edits() else "")
+        self.build, self._shown, self.fields, self.action = b, state, None, None
         w = QWidget()
         v = QVBoxLayout(w)
         v.setContentsMargins(18, 16, 18, 16)
         v.setSpacing(12)
         if b is None:
             v.addWidget(_muted("Select a build."))
-            v.addStretch(1)
-            self.setWidget(w)
-            return
-        fg, bg = theme.PILL[b.status]
-        title = QLabel(f"{b.job or b.name}  <span style='font-weight:400'>{b.name if b.job else ''}</span>")
-        title.setObjectName("BuildTitle")
-        pill = QLabel(b.status)
-        pill.setStyleSheet(f"background:{bg}; color:{fg}; border-radius:10px; padding:2px 10px; font-weight:600;")
-        v.addWidget(row(title, pill))
-        sub = f"{self.settings.machine(b.info.serial)} ({b.info.serial})  ·  started " \
-              f"{b.info.start_local.strftime('%d %b %Y %H:%M')}"
-        if b.input_dir is None:
-            sub += "  ·  build data folder not found"
-        v.addWidget(_muted(sub))
-        for badge in b.badges:
-            head, _, rest = badge.partition(": ")
-            v.addWidget(callout("warn", head, rest[:1].upper() + rest[1:] + "." if rest else ""))
-        v.addWidget(self._facts(b))
-        for card in self._steps(b, keep_name):
-            v.addWidget(card)
+        else:
+            self._header(v, b)
+            if b.status == "Printing":
+                self._printing(v, b)
+            elif not b.set_up:
+                self._setup(v, b, keep)
+            else:
+                self._info(v, b, keep)
         v.addStretch(1)
         self.setWidget(w)
+        if refocus and self.fields is not None:
+            again = next((e for e in self.fields.edits() if e.objectName() == refocus), None)
+            if again is not None:
+                again.setFocus()
+                again.selectAll()
         self.shown.emit()
 
     def needed_width(self) -> int:
@@ -283,133 +606,229 @@ class DetailPanel(QScrollArea):
         return (w.minimumSizeHint().width() + 2 * self.frameWidth()
                 + self.verticalScrollBar().sizeHint().width())
 
-    def _facts(self, b: Build) -> QFrame:
-        facts = QFrame()
-        facts.setObjectName("Facts")
-        g = QGridLayout(facts)
-        g.setContentsMargins(14, 10, 14, 10)
-        g.setHorizontalSpacing(28)
-        i = b.info
-        for c, (k, val) in enumerate([("Layers", str(i.layers)), ("Layer spacing", f"{i.spacing_mm:.3f} mm"),
-                                      ("Build height", f"{i.height_mm:.2f} mm"), ("Parts", str(i.parts))]):
-            g.addWidget(_muted(k), 0, c)
-            lab = QLabel(val)
-            lab.setStyleSheet("font-weight: 600;")
-            g.addWidget(lab, 1, c)
-        return facts
+    # -- the parts -----------------------------------------------------------------
+    def _header(self, v: QVBoxLayout, b: Build) -> None:
+        """Title and status, machine and start, the status's bar, any badges."""
+        fg, bg = theme.PILL[b.status]
+        if b.set_up:
+            text = (f"{html.escape(b.jobref or '-')}&nbsp; <span style='font-weight:400'>"
+                    f"{html.escape(breakable(b.folder_name))}</span>")
+        else:
+            text = f"<span style='font-weight:500'>{html.escape(breakable(b.data_name))}</span>"
+        title = QLabel(text)
+        title.setObjectName("BuildTitle")
+        title.setWordWrap(True)
+        pill = QLabel(b.status)
+        pill.setObjectName("StatusPill")
+        pill.setStyleSheet(f"background:{bg}; color:{fg}; border-radius:10px; padding:2px 10px; font-weight:600;")
+        top = QWidget()
+        h = QHBoxLayout(top)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(10)
+        h.addWidget(title, 1)
+        h.addWidget(pill, 0, Qt.AlignmentFlag.AlignTop)
+        v.addWidget(top)
+        sub = f"{self.settings.machine(b.info.serial)} ({b.info.serial})  ·  started " \
+              f"{b.info.start_local.strftime('%d %b %Y %H:%M')}"
+        v.addWidget(_muted(sub))
+        bar = self._status_bar(b)
+        if bar is not None:
+            v.addWidget(bar)
+        for badge in b.badges:
+            if b.status == "Not set up" and badge.startswith("Repeated JobRef"):
+                continue        # (the JobRef field below says so, as it's typed)
+            v.addWidget(self._badge(b, badge))
 
-    def _steps(self, b: Build, keep_name: str | None) -> list[QFrame]:
-        steps = []
-        # 1. Output folder
-        if b.output_dir is not None:
-            # Its full path; the buttons on their own line.
-            name = PathLabel(b.output_dir)
-            name.setObjectName("OutputName")
-            open_b = button("Open folder", icon="folder")
-            open_b.setObjectName("OpenFolder")
-            open_b.clicked.connect(self.open_folder)
-            if b.no_build_started:
-                copy_b = button("Copy BuildStarted file", primary=True)
-                copy_b.setObjectName("CopyBuildStarted")
-                copy_b.setToolTip(f"Copy {b.info.path.name} from the build data folder into "
-                                  "this output folder")
-                copy_b.clicked.connect(self.copy_started)
-                steps.append(step_card(1, "Output folder", "warn", vbox(name, row(copy_b, open_b))))
-            else:
-                steps.append(step_card(1, "Output folder", "done", vbox(name, row(open_b))))
-        else:
-            self.name_edit = QLineEdit(keep_name or b.proposed_output_name())
-            self.name_edit.setObjectName("FolderName")
-            self.name_edit.setStyleSheet(
-                f"QLineEdit {{ border:1px solid {theme.C['drop_line']}; border-radius:5px; padding:4px 8px;"
-                " background: palette(window); }")
-            create = button("Create", primary=True)
-            create.setObjectName("Create")
-            create.clicked.connect(lambda: self.create.emit(self.name_edit.text()))
-            self.name_edit.returnPressed.connect(create.click)
-            steps.append(step_card(1, "Output folder", "current",
-                                   row(self.name_edit, create, stretch_at=0)))
-        # 2. DataHUB export
-        steps.append(self._export_step(b))
-        # 3. QuantAM files
-        if b.output_dir is None:
-            refused = self.refusal.get(b.key)
-            steps.append(step_card(3, "QuantAM files (optional)", "waiting",
-                                   callout("bad", *refused) if refused else None))
-        else:
-            steps.append(self._quantam_step(b))
-        # 4. AMPM Viewer: when the build can be opened, the step's title is the
-        # button itself (a big one); until then, the plain title. Not without
-        # the BuildStarted file: the viewer needs it (step 1 copies it in).
-        if b.status in ("Exported", "Incomplete") and not b.no_build_started:
-            open_v = button("Open in AMPM Viewer", primary=True)
-            open_v.setObjectName("OpenViewer")
-            open_v.setMinimumHeight(38)
-            open_v.setStyleSheet("font-size: 14px;")
-            open_v.clicked.connect(self.viewer)
-            note = (_muted(f"Opens without the {len(b.missing)} missing layers.")
-                    if b.status == "Incomplete" else None)
-            steps.append(step_card(4, "Open in AMPM Viewer", "current", note, head=open_v))
-        else:
-            steps.append(step_card(4, "Open in AMPM Viewer", "waiting"))   # not reached yet
-        return steps
-
-    def _export_step(self, b: Build) -> QFrame:
+    def _status_bar(self, b: Build) -> QWidget | None:
+        """Printing, Exporting, Stalled and Incomplete: how far, and what's wrong."""
         e = b.export
-        paths_b = button("DataHUB paths…", icon="folder")
-        paths_b.setObjectName("Paths")
-        paths_b.clicked.connect(self.paths)
         if b.status == "Printing":
-            return step_card(2, "DataHUB export", "waiting",
-                             _muted("Wait until the build has finished printing."))
-        if b.output_dir is None:
-            return step_card(2, "DataHUB export", "waiting")
-        if b.status == "Ready for DataHUB":
-            paths_b = button("DataHUB paths…", primary=True, icon="folder")
-            paths_b.setObjectName("Paths")
-            paths_b.clicked.connect(self.paths)
-            gen = button("Open DataHUB Generator")
-            gen.clicked.connect(self.generator)
-            return step_card(2, "DataHUB export", "current",
-                             vbox(QLabel("Waiting for DataHUB to start"), row(paths_b, gen)))
+            return vbox(QLabel(f"<b>Printing: {b.done} of {b.total}</b> layers"),
+                        progress(b.done, b.total, theme.bar_colour("Printing")))
         if b.status == "Exporting":
             left = f"  ·  about {max(1, round(b.eta.total_seconds() / 60))} min left" if b.eta else ""
-            mon = button("Open DataHUB Monitor")
-            mon.clicked.connect(self.monitor)
-            return step_card(2, "DataHUB export", "current", vbox(
-                QLabel(f"<b>{b.done} of {b.total}</b> layers{left}"),
-                progress(b.done, b.total, theme.C["accent"]), row(paths_b, mon)))
+            box = vbox(QLabel(f"<b>Exporting: {b.done} of {b.total}</b> layers{left}"),
+                       progress(b.done, b.total, theme.C["accent"]))
+            box.setProperty("bar", "exporting")
+            return box
         if b.status == "Stalled":
             idle = ""
             if e is not None and e.last_update is not None:
                 minutes = (datetime.now(timezone.utc) - e.last_update).total_seconds() / 60
-                idle = f"  ·  no progress for {round(minutes)} min"
+                idle = f", no progress for {round(minutes)} min"
             head, _, rest = b.stall_note.partition(". ")
-            mon = button("Open DataHUB Monitor", primary=True)
-            mon.clicked.connect(self.monitor)
-            return step_card(2, "DataHUB export", "warn", vbox(
-                QLabel(f"<b>{b.done} of {b.total}</b> layers{idle}"),
-                progress(b.done, b.total, theme.bar_colour("Stalled")),
-                callout("warn", head, rest), row(mon, paths_b)))
+            box = callout("warn", f"Stalled at {b.done} of {b.total} layers{idle}",
+                          f"{head}. {rest}" if rest else head)
+            box.layout().addWidget(progress(b.done, b.total, theme.bar_colour("Stalled")))
+            box.setProperty("bar", "stalled")
+            return box
         if b.status == "Incomplete":
-            again = button("Run DataHUB again…", primary=True)
-            again.setObjectName("RunAgain")
-            again.clicked.connect(self.paths)
-            log = button("Open DataHUB log")
-            log.clicked.connect(self.open_log)
-            log.setEnabled(bool(e is not None and e.has_logs))
-            when = f"  ·  finished {_when(e.last_update)}" if e is not None and e.last_update else ""
             n = len(b.missing)
-            return step_card(2, "DataHUB export", "bad", vbox(
-                QLabel(f"<b>{b.done} of {b.total}</b> layers{when}"),
-                progress(b.done, b.total, theme.bar_colour("Incomplete")),
-                callout("bad", f"{n} layer{'s' if n != 1 else ''} with no packets", format_layers(b.missing)),
-                row(again, log)))
-        # Exported
-        when = f"  ·  {_when(e.last_update)}" if e is not None and e.last_update else ""
-        return step_card(2, "DataHUB export", "done", QLabel(f"<b>{b.done} of {b.total}</b> layers{when}"))
+            box = callout("bad", f"{n} layer{'s' if n != 1 else ''} with no packets",
+                          f"Layers {format_layers(b.missing)}. {b.done} of {b.total} exported"
+                          + (f", finished {_when(e.last_update)}" if e is not None and e.last_update else "")
+                          + ".")
+            box.setProperty("bar", "incomplete")
+            return box
+        return None
 
-    def _quantam_step(self, b: Build) -> QFrame:
+    def _badge(self, b: Build, badge: str) -> QFrame:
+        head, _, rest = badge.partition(": ")
+        box = callout("warn", head, rest[:1].upper() + rest[1:] + "." if rest else "")
+        if b.no_build_started and badge.startswith("The output folder has no BuildStarted"):
+            copy_b = button("Copy BuildStarted file", primary=True)
+            copy_b.setObjectName("CopyBuildStarted")
+            copy_b.setToolTip(f"Copy {b.info.path.name} from the build data folder into the output folder")
+            copy_b.clicked.connect(self.copy_started)
+            box.layout().addWidget(right(copy_b))
+        return box
+
+    def _facts(self, b: Build, fields: JobRefFields | None = None) -> QFrame:
+        """What the build is: its layers, spacing, height and parts, its
+        .mtt, and (once it's printed) its JobRef, date and name: ``fields``
+        to edit them, else as text."""
+        facts = QFrame()
+        facts.setObjectName("Facts")
+        g = QGridLayout(facts)
+        g.setContentsMargins(14, 10, 14, 10)
+        g.setHorizontalSpacing(14)
+        g.setVerticalSpacing(2)
+        i = b.info
+
+        def value(text: str, obj: str = "") -> QLabel:
+            lab = QLabel(text)
+            lab.setStyleSheet("font-weight: 600;")
+            lab.setWordWrap(True)
+            if obj:
+                lab.setObjectName(obj)
+            return lab
+
+        for c, (k, val) in enumerate([("Layers", str(i.layers)), ("Layer spacing", f"{i.spacing_mm:.3f} mm"),
+                                      ("Build height", f"{i.height_mm:.2f} mm"), ("Parts", str(i.parts))]):
+            g.addWidget(_muted(k), 0, c)
+            g.addWidget(value(val), 1, c)
+        g.setRowMinimumHeight(2, 8)
+        g.addWidget(_muted(".mtt file"), 3, 0, 1, 4)
+        g.addWidget(value(html.escape(breakable(i.mtt)) if i.mtt else "-", "MttName"), 4, 0, 1, 4)
+        if fields is not None or b.set_up:
+            g.setRowMinimumHeight(5, 8)
+        if fields is not None:
+            g.setVerticalSpacing(4)
+            fields.place(g, 6)
+            fields.setParent(facts)         # (goes when the panel is rebuilt)
+        elif b.set_up:
+            g.addWidget(_muted("JobRef"), 6, 0)
+            g.addWidget(_muted("Date"), 6, 1)
+            g.addWidget(_muted("Name"), 6, 2, 1, 2)
+            g.addWidget(value(b.jobref or "-", "JobRefText"), 7, 0)
+            g.addWidget(value(b.folder_date or "-", "DateText"), 7, 1)
+            g.addWidget(value(html.escape(breakable(b.folder_name)) or "-", "NameText"), 7, 2, 1, 2)
+        for c in range(4):
+            g.setColumnStretch(c, 1)
+        return facts
+
+    def _path_row(self, label: str, path: Path | None, missing: str, name: str) -> PathRow:
+        r = PathRow(label, path, missing, name)
+        r.open.connect(self.open_path)
+        r.copied.connect(self.copied)
+        return r
+
+    def _data_row(self, b: Build) -> PathRow:
+        return self._path_row("Build Data Folder", b.input_dir,
+                              "Not found: the build data folder has gone from the input root",
+                              "DataFolder")
+
+    def _big_button(self, v: QVBoxLayout, text: str, name: str) -> QPushButton:
+        """The panel's one main action, full width at its bottom."""
+        go = ActionButton(text)
+        go.setObjectName(name)
+        v.addSpacing(4)
+        v.addWidget(go)
+        self.action = go
+        QTimer.singleShot(0, lambda key=self.build.key: self._show_confirm(key))
+        return go
+
+    # -- "done" on the action button -------------------------------------------------
+    def confirm(self, key, text: str, from_text: str = "") -> None:
+        """Say on the build's action button that what it did is done ("✓ Output
+        folder created"), in green, for a moment (see :class:`ActionButton`);
+        then the button is its next action again. Clicks wait till then (so a
+        double click can't start the next action). Lasts through the panel
+        being rebuilt; ``from_text``: the label it was clicked as, when the
+        panel will have a new button by then (Ready for DataHUB)."""
+        self.confirming[key] = (text, time.monotonic(), from_text)
+        self._show_confirm(key)
+
+    def _show_confirm(self, key) -> None:
+        go = self.action
+        item = self.confirming.get(key)
+        if go is None or item is None or self.build is None or self.build.key != key:
+            return
+        try:
+            go.objectName()
+        except RuntimeError:            # (deleted with an old panel)
+            return
+        text, started, from_text = item
+        elapsed = (time.monotonic() - started) * 1000
+        if elapsed >= CONFIRM_MS:
+            self.confirming.pop(key, None)
+            return
+        if go.anim is not None:
+            return
+        go.confirm(text, CONFIRM_MS, elapsed, from_text)
+
+    def _printing(self, v: QVBoxLayout, b: Build) -> None:
+        v.addWidget(self._facts(b))
+        v.addWidget(section("Folders", self._data_row(b), "folders"))
+
+    def _setup(self, v: QVBoxLayout, b: Build, keep) -> None:
+        naming = self.settings.naming()
+        jr, name, date = keep or (b.suggested_jobref(), b.suggested_name(), naming.date_text(b.info))
+        self.fields = JobRefFields(b, naming, self.users, jr, date, name)
+        v.addWidget(self._facts(b, self.fields))
+        v.addWidget(section("Folders", self._data_row(b), "folders"))
+        go = self._big_button(v, "Ready for DataHUB", "SetUp")
+        go.clicked.connect(lambda: self.set_up.emit(*self.fields.value()))
+        self.fields.submit.connect(go.click)
+        self.fields.changed.connect(lambda: go.setEnabled(not self.fields.problem()))
+        go.setEnabled(not self.fields.problem())
+
+    def _info(self, v: QVBoxLayout, b: Build, keep) -> None:
+        if b.status == "Ready for DataHUB":
+            naming = self.settings.naming()
+            jr, name, date = keep or (b.jobref, b.folder_name, b.folder_date or naming.date_text(b.info))
+            self.fields = JobRefFields(b, naming, self.users, jr, date, name)
+            # A change renames the output folder as soon as it's made: Enter,
+            # or leaving the field (only until DataHUB exports into it).
+            self.fields.setToolTip("Renames the output folder when you press Enter or leave the field")
+            self.fields.left.connect(lambda f=self.fields, b=b: self._renamed(f, b))
+        v.addWidget(self._facts(b, self.fields))
+        rows = [self._data_row(b), self._path_row("Output Folder", b.output_dir, "", "OutputFolder")]
+        v.addWidget(section("Folders", vbox(*rows), "folders"))
+        if b.status in ("Exporting", "Stalled", "Incomplete", "Exported"):
+            v.addWidget(self._quantam(b))
+        if b.status == "Ready for DataHUB":
+            self._big_button(v, "Open DataHUB Generator", "Generator").clicked.connect(self.generator)
+        if b.status == "Exported" and not b.no_build_started:
+            self._big_button(v, "Open in AMPM Viewer", "OpenViewer").clicked.connect(self.viewer)
+
+    def _renamed(self, fields: JobRefFields, b: Build) -> None:
+        if self.fields is not fields or self._renaming:
+            return              # (an old panel's field, or already at it)
+        if fields.problem() or fields.folder_name() in ("", b.output_dir.name):
+            return
+        self._renaming = True
+        values = fields.value()
+
+        def go():       # after the field's own signal: the rename rebuilds the panel
+            try:
+                self.rename.emit(*values)
+            finally:
+                self._renaming = False
+
+        QTimer.singleShot(0, go)
+
+    def _quantam(self, b: Build) -> QFrame:
         e = b.export
         C = theme.C
         lines = []
@@ -447,4 +866,4 @@ class DetailPanel(QScrollArea):
         drop.setObjectName("DropArea")
         drop.browse.connect(self.browse)
         lines.append(drop)
-        return step_card(3, "QuantAM files (optional)", "optional", vbox(*lines))
+        return section("QuantAM files (optional)", vbox(*lines), "quantam")

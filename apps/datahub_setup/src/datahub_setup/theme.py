@@ -2,6 +2,7 @@
 OS) and a short stylesheet, plus the status colours the palette doesn't have."""
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from PyQt6.QtCore import Qt
@@ -157,3 +158,21 @@ def icon(name: str, color: str | None = None, px: int = 16) -> QIcon:
     pm.setDevicePixelRatio(2)
     _ICON_CACHE[key] = QIcon(pm)
     return _ICON_CACHE[key]
+
+
+def animations_on() -> bool:
+    """Windows' "Animation effects" (Settings > Accessibility > Visual
+    effects; "Show animations in Windows"): when it's off, the app doesn't
+    animate either. Elsewhere, on."""
+    if sys.platform != "win32":
+        return True
+    try:
+        import ctypes
+
+        on = ctypes.c_int(1)
+        # SPI_GETCLIENTAREAANIMATION
+        if ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(on), 0):
+            return bool(on.value)
+    except (OSError, AttributeError):
+        pass
+    return True

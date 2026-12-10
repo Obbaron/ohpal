@@ -1,4 +1,4 @@
-"""Starting DataHUB Generator, DataHUB Monitor and AMPM Viewer.
+"""Starting DataHUB Generator and AMPM Viewer.
 
 From the built app, a program it starts would inherit the app's PyInstaller
 set-up: its DLL folder (``SetDllDirectory``) and the bootloader's private

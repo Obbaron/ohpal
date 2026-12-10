@@ -9,16 +9,19 @@ is over. Its output folder (under the output root) holds a copy of the same
 (``Packet data for layer N, laser M.txt``), and optionally the QuantAM parts CSV
 and full-plate STL.
 
-Everything here is worked out from those files; nothing is stored. The pieces:
+Everything here is worked out from those files; nothing is stored. A build's
+JobRef is entered when it's set up and lives in its output folder's name
+(``JR324_20260514_Ti0.5Cu_OHP``): a ``.mtt`` can be printed more than once, so
+its own JR is only the suggestion. The pieces:
 
 - :func:`read_build_started` -> :class:`BuildInfo`;
-- :func:`output_name` / :func:`file_prefix`: the output folder's name and the
-  QuantAM files' prefix (job ref + ``startTime`` date);
+- :func:`normalise_jobref`, :func:`jobref_of`, :func:`output_name`,
+  :func:`file_prefix`: JobRefs and the names made from them;
 - :func:`scan`: every build under both roots -> :class:`Build` (status, counts,
   badges, files);
 - :func:`classify_file`, :func:`check_parts_csv`, :func:`place_quantam_file`:
   the QuantAM files;
-- :func:`create_output_folder`.
+- :func:`create_output_folder`, :func:`rename_output_folder`.
 """
 from __future__ import annotations
 
@@ -169,9 +172,9 @@ def safe_name(text: str) -> str:
     return _BAD_CHARS.sub("_", text).strip(" .")
 
 
-def _rest_of_name(mtt: str) -> str:
+def _rest_of_name(mtt: str, prefix: str = "JR") -> str:
     stem = re.sub(r"\.mtt$", "", mtt.strip(), flags=re.IGNORECASE)
-    stem = _JOB_RE.sub("", stem, count=1)
+    stem = re.sub(rf"{re.escape(prefix)}\d+", "", stem, count=1, flags=re.IGNORECASE)
     stem = _DATE_TOKEN_RE.sub(lambda m: "" if _is_date(m.group(1)) else m.group(1), stem)
     stem = re.sub(r"[_\s]{2,}", "_", stem)
     return stem.strip("_ -.")
@@ -185,19 +188,142 @@ def _is_date(token: str) -> bool:
     return 2000 <= d.year <= 2100
 
 
-def file_prefix(info: BuildInfo) -> str:
-    """``JR331_20260612`` (job ref and ``startTime`` date), ``20260612`` without
-    a job ref."""
-    date = info.start_local.strftime("%Y%m%d")
-    return f"{info.job}_{date}" if info.job else date
+DATE_FORMATS = {           # the choices in Settings -> strftime
+    "YYYYMMDD": "%Y%m%d",
+    "YYYY-MM-DD": "%Y-%m-%d",
+    "YYMMDD": "%y%m%d",
+    "DDMMYYYY": "%d%m%Y",
+}
 
 
-def output_name(info: BuildInfo, folder_name: str = "") -> str:
-    """The output folder's name: ``<job ref>_<YYYYMMDD>_<rest>``, the date always
-    from ``startTime`` (the ``.mtt``'s own date is often wrong, so it's
-    dropped); without a ``.mtt`` name, the rest is the build data folder's."""
-    rest = info.name if info.mtt else _rest_of_name(folder_name)
-    return safe_name("_".join(p for p in (file_prefix(info), rest) if p))
+@dataclass(frozen=True)
+class Naming:
+    """How output folders (and the QuantAM files in them) are named:
+    ``<prefix><n>_<date>_<name>``, ``<prefix><blank>`` for a build without a
+    JobRef. Set in DataHUB Setup's Settings."""
+
+    prefix: str = "JR"             # JR324
+    blank: str = "XXX"             # JRXXX: no JobRef
+    date: str = "YYYYMMDD"         # a key of DATE_FORMATS
+
+    @property
+    def blank_jobref(self) -> str:
+        return self.prefix + self.blank
+
+    @property
+    def strftime(self) -> str:
+        return DATE_FORMATS.get(self.date, "%Y%m%d")
+
+    def _date_re(self) -> str:
+        return re.escape(self.strftime).replace("%Y", r"\d{4}").replace("%y", r"\d{2}") \
+            .replace("%m", r"\d{2}").replace("%d", r"\d{2}")
+
+    def _folder_re(self) -> re.Pattern:
+        return re.compile(rf"^{re.escape(self.prefix)}(\d+|{re.escape(self.blank)})"
+                          rf"(?:_({self._date_re()}))?(?:_(.*))?$", re.IGNORECASE)
+
+    def normalise(self, text: str) -> str:
+        """A JobRef as typed (``324``, ``jr324``, ``JR0324``, ``JRJR324``) as
+        it's kept: ``JR324``. "" for none (blank, or the blank text).
+        ``ValueError`` when what's left after any prefix isn't a number."""
+        t = re.sub(r"\s+", "", text or "").upper()
+        pre = self.prefix.upper()
+        while pre and t.startswith(pre):
+            t = t[len(pre):]
+        if t in ("", self.blank.upper()):
+            return ""
+        if not t.isdigit():
+            raise ValueError(f"A JobRef is a number, with or without {self.prefix} in front "
+                             f"({self.prefix}324).")
+        return f"{self.prefix}{int(t)}"
+
+    def jobref_of(self, folder_name: str) -> str:
+        """The JobRef an output folder's name starts with, or "": a blank one,
+        or a name that doesn't start ``<prefix><n>``."""
+        m = self._folder_re().match(folder_name or "")
+        if not m or not m.group(1).isdigit():
+            return ""
+        return f"{self.prefix}{int(m.group(1))}"
+
+    def date_of(self, folder_name: str) -> str:
+        """The date in an output folder's name ("" when it has none)."""
+        m = self._folder_re().match(folder_name or "")
+        return (m.group(2) or "") if m else ""
+
+    def date_text(self, info: BuildInfo) -> str:
+        """The build's ``startTime`` date as folder names write it."""
+        return info.start_local.strftime(self.strftime)
+
+    def normalise_date(self, text: str) -> str:
+        """A date as typed, checked against the date format (``ValueError``
+        if it isn't one)."""
+        t = re.sub(r"\s+", "", text or "")
+        try:
+            return datetime.strptime(t, self.strftime).strftime(self.strftime)  # noqa: DTZ007 - a date
+        except ValueError:
+            raise ValueError(f"A date is written {self.date} (as {self.example().split('_')[1]}).") from None
+
+    def name_of(self, folder_name: str) -> str:
+        """The name part of an output folder's name (after the JobRef and
+        date); the whole name when it isn't ``<JobRef>_<date>_<name>``."""
+        m = self._folder_re().match(folder_name or "")
+        return (m.group(3) or "") if m else folder_name
+
+    def job_in(self, mtt: str) -> str:
+        """The first ``<prefix><n>`` in a ``.mtt`` name (its suggested JobRef)."""
+        m = re.search(rf"{re.escape(self.prefix)}\d+", mtt or "", re.IGNORECASE)
+        return self.normalise(m.group(0)) if m else ""
+
+    def file_prefix(self, info: BuildInfo, jobref: str | None = None, date: str | None = None) -> str:
+        """``JR331_20260612``: the JobRef (the blank one when ""; the ``.mtt``'s
+        when None) and the date (``startTime``'s when None)."""
+        jobref = self.job_in(info.mtt) if jobref is None else jobref
+        return f"{jobref or self.blank_jobref}_{date or self.date_text(info)}"
+
+    def folder_prefix(self, info: BuildInfo, folder_name: str) -> str:
+        """The ``<JobRef>_<date>`` an output folder's files are named with:
+        from its name (the date ``startTime``'s when the name has none)."""
+        return self.file_prefix(info, self.jobref_of(folder_name), self.date_of(folder_name) or None)
+
+    def default_name(self, info: BuildInfo, folder_name: str = "") -> str:
+        """The name a new output folder is offered: the ``.mtt`` name without
+        its JobRef and any date; without a ``.mtt`` name, the build data
+        folder's."""
+        return _rest_of_name(info.mtt if info.mtt else folder_name, self.prefix)
+
+    def output_name(self, info: BuildInfo, jobref: str | None = None, name: str | None = None,
+                    folder_name: str = "", date: str | None = None) -> str:
+        """The output folder's name: ``<JobRef>_<date>_<name>``. ``jobref``
+        defaults to the ``.mtt``'s, ``name`` to :meth:`default_name`, ``date``
+        to ``startTime``'s (never the ``.mtt``'s own date, often wrong)."""
+        if name is None:
+            name = self.default_name(info, folder_name)
+        jr = self.job_in(info.mtt) if jobref is None else self.normalise(jobref)
+        d = self.normalise_date(date) if date else None
+        return safe_name("_".join(p for p in (self.file_prefix(info, jr, d), safe_name(name)) if p))
+
+    def example(self) -> str:
+        return f"{self.prefix}324_{datetime(2026, 5, 14, tzinfo=timezone.utc).strftime(self.strftime)}_Ti0.5Cu_OHP"
+
+
+NAMING = Naming()      # the defaults (DataHUB Setup passes its Settings' own)
+
+
+def normalise_jobref(text: str, naming: Naming = NAMING) -> str:
+    return naming.normalise(text)
+
+
+def jobref_of(folder_name: str, naming: Naming = NAMING) -> str:
+    return naming.jobref_of(folder_name)
+
+
+def file_prefix(info: BuildInfo, jobref: str | None = None, naming: Naming = NAMING) -> str:
+    return naming.file_prefix(info, jobref)
+
+
+def output_name(info: BuildInfo, jobref: str | None = None, name: str | None = None,
+                folder_name: str = "", naming: Naming = NAMING) -> str:
+    return naming.output_name(info, jobref, name, folder_name)
 
 
 # --------------------------------------------------------------------------
@@ -484,6 +610,7 @@ class Build:
     stall_note: str = ""
     csv_check: CsvCheck | None = None
     no_build_started: bool = False          # output folder found from DataHUB's log, no .dhxml in it
+    naming: Naming = NAMING                 # how its output folder is named
 
     @property
     def key(self) -> tuple[str, str]:
@@ -491,7 +618,8 @@ class Build:
 
     @property
     def job(self) -> str:
-        return self.info.job
+        """The JobRef in its ``.mtt`` name (the one offered at setup)."""
+        return self.naming.job_in(self.info.mtt)
 
     @property
     def name(self) -> str:
@@ -501,17 +629,52 @@ class Build:
         return folder.name if folder else ""
 
     @property
+    def set_up(self) -> bool:
+        """Whether it has its JobRef: an output folder, and done printing."""
+        return self.output_dir is not None and self.status not in ("Printing", "Not set up")
+
+    @property
+    def jobref(self) -> str:
+        """Its JobRef, from its output folder's name ("" for none yet, or blank)."""
+        return self.naming.jobref_of(self.output_dir.name) if self.output_dir is not None else ""
+
+    @property
+    def folder_date(self) -> str:
+        """The date in its output folder's name ("" for none)."""
+        return self.naming.date_of(self.output_dir.name) if self.output_dir is not None else ""
+
+    @property
+    def folder_name(self) -> str:
+        """The name part of its output folder (as entered at setup)."""
+        return self.naming.name_of(self.output_dir.name) if self.output_dir is not None else ""
+
+    @property
+    def data_name(self) -> str:
+        """The build data folder's name (the machine's: ``.mtt`` name and its
+        clock's date), or the name from the ``.mtt`` when that folder is gone."""
+        return self.input_dir.name if self.input_dir is not None else self.name
+
+    @property
     def expected_layers(self) -> list[int]:
         if self.printed is not None and self.printed.layers:
             return sorted(self.printed.layers)
         return list(range(1, self.info.layers + 1))
 
+    def suggested_jobref(self) -> str:
+        """The JobRef offered when setting it up: the ``.mtt``'s."""
+        return self.naming.job_in(self.info.mtt)
+
+    def suggested_name(self) -> str:
+        """The name part offered for its output folder."""
+        return self.naming.default_name(self.info, self.input_dir.name if self.input_dir else "")
+
     def proposed_output_name(self) -> str:
-        return output_name(self.info, self.input_dir.name if self.input_dir else "")
+        return self.naming.output_name(self.info, name=self.suggested_name())
 
 
 def scan(input_root: str | Path, output_root: str | Path, *, stall_minutes: float = 10,
-         now: datetime | None = None, check_csv: bool = True) -> list[Build]:
+         now: datetime | None = None, check_csv: bool = True,
+         naming: Naming = NAMING) -> list[Build]:
     """Every build under both roots, newest first."""
     now = now or datetime.now(timezone.utc)
     builds: dict[tuple[str, str], Build] = {}
@@ -523,7 +686,8 @@ def scan(input_root: str | Path, output_root: str | Path, *, stall_minutes: floa
             continue
         seen_in[info.identity] = seen_in.get(info.identity, 0) + 1
         if info.identity not in builds:
-            builds[info.identity] = Build(info=info, input_dir=f.parent, output_dir=None)
+            builds[info.identity] = Build(info=info, input_dir=f.parent, output_dir=None,
+                                          naming=naming)
     seen_out: dict[tuple[str, str], int] = {}
     started, bare = find_output_folders(output_root)
     for f in started:
@@ -534,7 +698,8 @@ def scan(input_root: str | Path, output_root: str | Path, *, stall_minutes: floa
         seen_out[info.identity] = seen_out.get(info.identity, 0) + 1
         b = builds.get(info.identity)
         if b is None:
-            builds[info.identity] = Build(info=info, input_dir=None, output_dir=f.parent)
+            builds[info.identity] = Build(info=info, input_dir=None, output_dir=f.parent,
+                                          naming=naming)
         elif b.output_dir is None:
             b.output_dir = f.parent
     for folder in bare:
@@ -544,6 +709,7 @@ def scan(input_root: str | Path, output_root: str | Path, *, stall_minutes: floa
         seen_out[b.key] = seen_out.get(b.key, 0) + 1
         if b.output_dir is None:
             b.output_dir, b.no_build_started = folder, True
+    users = jobref_folders(output_root, [b.output_dir for b in builds.values()], naming)
     out = []
     for key, b in builds.items():
         if seen_in.get(key, 0) > 1:
@@ -552,8 +718,47 @@ def scan(input_root: str | Path, output_root: str | Path, *, stall_minutes: floa
             b.badges.append(f"The same build has {seen_out[key]} output folders")
         refresh(b, stall_minutes=stall_minutes, now=now, check_csv=check_csv,
                 free_bytes=None)
+        repeat = jobref_repeat(b, users)
+        if repeat:
+            b.badges.append(repeat)
         out.append(b)
     out.sort(key=lambda b: b.info.start, reverse=True)
+    return out
+
+
+def jobref_repeat(b: Build, users: dict[str, list[str]]) -> str:
+    """The badge for a JobRef used by more than one output folder ("" if it
+    isn't). A build not set up yet is checked with its ``.mtt``'s JobRef, the
+    one it would be given."""
+    if b.output_dir is not None and b.status != "Printing":
+        jr = b.jobref
+        others = [n for n in users.get(jr, ()) if n != b.output_dir.name] if jr else []
+        if others:
+            return f"Repeated JobRef: {jr} is also used by " + ", ".join(others)
+    elif b.status == "Not set up":
+        jr = b.suggested_jobref()
+        if jr and users.get(jr):
+            return (f"Repeated JobRef: {jr}, from its .mtt, is already used by "
+                    + ", ".join(users[jr]) + "; give it its own when setting it up")
+    return ""
+
+
+def jobref_folders(output_root: str | Path, extra=(), naming: Naming = NAMING) -> dict[str, list[str]]:
+    """Every JobRef used in the output root -> the folders using it: the
+    folders directly in it, and ``extra`` (output folders found deeper)."""
+    names: set[str] = set()
+    root = Path(output_root)
+    try:
+        with os.scandir(root) as it:
+            names.update(e.name for e in it if e.is_dir() and not e.name.startswith("."))
+    except OSError:
+        pass
+    names.update(Path(p).name for p in extra if p is not None)
+    out: dict[str, list[str]] = {}
+    for n in sorted(names):
+        jr = naming.jobref_of(n)
+        if jr:
+            out.setdefault(jr, []).append(n)
     return out
 
 
@@ -596,7 +801,7 @@ def refresh(b: Build, *, stall_minutes: float = 10, now: datetime | None = None,
     """Re-read a build's folders and work out its status (in place)."""
     now = now or datetime.now(timezone.utc)
     info = b.info
-    b.badges = [x for x in b.badges if x.startswith("The same build")]
+    b.badges = [x for x in b.badges if x.startswith(("The same build", "Repeated JobRef"))]
     b.missing, b.rate, b.eta, b.stall_note = [], None, None, ""
     b.printed = read_print(b.input_dir) if b.input_dir is not None else None
     b.export = read_export(b.output_dir) if b.output_dir is not None else None
@@ -662,7 +867,7 @@ def _stall_note(b: Build, free_bytes: int | None) -> str:
             return note + f". Layer {nxt}'s file is empty."
     if free_bytes is not None and free_bytes < 1 << 30:
         return note + ". The output drive is nearly full."
-    return note + ". Check DataHUB Monitor. If the export has ended, start it again with the same paths."
+    return note + ". Check DataHUB Monitor."
 
 
 def format_layers(layers: list[int], limit: int = 12) -> str:
@@ -808,10 +1013,13 @@ def classify_file(path: str | Path) -> tuple[str | None, str]:
     return None, f"{path.name} isn't a parts CSV or an STL"
 
 
-def quantam_name(info: BuildInfo, kind: str) -> str:
-    """The name a QuantAM file is copied in under."""
-    suffix = {"csv": "_parts.csv", "stl": "_fullplate.stl", "supports": "_fullplate_s.stl"}[kind]
-    return file_prefix(info) + suffix
+QUANTAM_SUFFIXES = {"csv": "_parts.csv", "stl": "_fullplate.stl", "supports": "_fullplate_s.stl"}
+
+
+def quantam_name(info: BuildInfo, kind: str, jobref: str | None = None,
+                 naming: Naming = NAMING) -> str:
+    """The name a QuantAM file is copied in under (the output folder's JobRef)."""
+    return naming.file_prefix(info, jobref) + QUANTAM_SUFFIXES[kind]
 
 
 def existing_quantam(output_dir: Path, kind: str) -> list[Path]:
@@ -829,13 +1037,13 @@ def existing_quantam(output_dir: Path, kind: str) -> list[Path]:
 
 
 def place_quantam_file(src: str | Path, output_dir: str | Path, info: BuildInfo, kind: str,
-                       progress=None, chunk: int = 4 << 20) -> Path:
+                       progress=None, chunk: int = 4 << 20, naming: Naming = NAMING) -> Path:
     """Copy ``src`` into ``output_dir`` under :func:`quantam_name`, replacing the
     files :func:`existing_quantam` lists. The copy goes to a temporary name
     first, so an interrupted copy leaves nothing half-written; ``progress(done,
     total)`` is called as it goes."""
     src, output_dir = Path(src), Path(output_dir)
-    dest = output_dir / quantam_name(info, kind)
+    dest = output_dir / (naming.folder_prefix(info, output_dir.name) + QUANTAM_SUFFIXES[kind])
     tmp = dest.with_name(dest.name + ".part")
     total = src.stat().st_size
     done = 0
@@ -869,6 +1077,57 @@ def create_output_folder(b: Build, output_root: str | Path, name: str) -> Path:
     folder.mkdir(parents=True, exist_ok=False)
     shutil.copy2(b.info.path, folder / b.info.path.name)
     return folder
+
+
+def folder_in_use(folder: Path) -> str:
+    """Why an output folder mustn't be renamed now ("" if it may): AMPM Viewer
+    has set it up or built a DataStore in it, or DataHUB has written to it."""
+    try:
+        entries = list(os.scandir(folder))
+    except OSError as exc:
+        return f"it can't be read ({exc})"
+    files = [e.name for e in entries if e.is_file()]
+    dirs = [e.name for e in entries if e.is_dir()]
+    if "config.toml" in files:
+        return "AMPM Viewer has set it up (its config.toml)"
+    if ".cache" in dirs or any((folder / d / ".cache").is_dir() for d in dirs):
+        return "AMPM Viewer has built a DataStore in it"
+    if _wrote_here(folder, files, dirs):
+        return "DataHUB has exported into it"
+    return ""
+
+
+class FolderInUse(Exception):
+    """An output folder that mustn't be renamed (see :func:`folder_in_use`)."""
+
+
+def rename_output_folder(b: Build, jobref: str, name: str, date: str | None = None) -> Path:
+    """Give a build's output folder a new JobRef, date and name: renames the
+    folder and the QuantAM files in it named with its JobRef and date. Refused
+    (:class:`FolderInUse`) once AMPM Viewer or DataHUB has used the folder;
+    ``FileExistsError`` if the name is taken; ``OSError`` if Windows won't
+    (the folder open in Explorer). Returns the folder's new path."""
+    old = b.output_dir
+    if old is None:
+        raise ValueError("The build has no output folder.")
+    why = folder_in_use(old)
+    if why:
+        raise FolderInUse(f"{old.name} can't be renamed: {why}.")
+    n = b.naming
+    jr = n.normalise(jobref)
+    new = old.with_name(n.output_name(b.info, jr, name, date=date))
+    if new.name == old.name:
+        return old
+    if new.exists() and new.name.lower() != old.name.lower():
+        raise FileExistsError(f"There's already a folder called {new.name}.")
+    old_prefix = n.folder_prefix(b.info, old.name) + "_"
+    new_prefix = n.folder_prefix(b.info, new.name) + "_"
+    os.rename(old, new)
+    for suffix in QUANTAM_SUFFIXES.values():
+        f = new / (old_prefix + suffix[1:])
+        if f.is_file() and old_prefix != new_prefix:
+            f.rename(new / (new_prefix + suffix[1:]))
+    return new
 
 
 def free_space(path: str | Path) -> int | None:

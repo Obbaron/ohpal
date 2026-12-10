@@ -3,7 +3,7 @@ AMPM Viewer, and the file work around Renishaw DataHUB."""
 
 from pathlib import Path
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 # The app icon (every size in the .ico: title bar, taskbar, Alt+Tab). Drawn by
 # icon/make_icon.py, in AMPM Viewer's icon style.

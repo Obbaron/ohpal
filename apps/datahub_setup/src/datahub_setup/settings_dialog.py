@@ -1,10 +1,14 @@
-"""Settings: the two roots, where DataHUB and AMPM Viewer are installed, when
-an export counts as stalled, and the machines' names."""
+"""Settings: the two roots, where DataHUB Generator is installed, when an
+export counts as stalled, how output folders are named, and the machines'
+names. (AMPM Viewer is found where it's installed: settings.installed_viewer.)"""
 from __future__ import annotations
 
 from dataclasses import replace
 
+from ohpal.ampm.datahub import DATE_FORMATS, Naming
 from PyQt6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
@@ -21,7 +25,7 @@ from PyQt6.QtWidgets import (
 )
 
 from . import chrome
-from .settings import Settings, installed_viewer
+from .settings import Settings, valid_blank, valid_prefix
 
 
 class SettingsDialog(chrome.DraggableCard, QDialog):
@@ -31,24 +35,46 @@ class SettingsDialog(chrome.DraggableCard, QDialog):
     def __init__(self, s: Settings, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Settings")
-        self.resize(680, 560)
+        self.resize(680, 640)
         self._s = s
         v, _title = chrome.card(self, "Settings")
         form = QFormLayout()
         self.input_root = self._path(form, "Build data (input) root", s.input_root, folder=True)
         self.output_root = self._path(form, "DataHUB output root", s.output_root, folder=True)
         self.generator = self._path(form, "DataHUB Generator", s.generator)
-        self.monitor = self._path(form, "DataHUB Monitor", s.monitor)
-        self.viewer = self._path(form, "AMPM Viewer", s.viewer)
-        found = installed_viewer()
-        self.viewer.setPlaceholderText(f"Found: {found}" if found
-                                       else "Found on its own once 2.6.0 or later is installed")
+        self.open_generator = QCheckBox("Open it when a build is made Ready for DataHUB")
+        self.open_generator.setChecked(s.open_generator)
+        form.addRow("", self.open_generator)
         self.stall = QSpinBox()
         self.stall.setRange(1, 24 * 60)
         self.stall.setSuffix(" min without progress")
         self.stall.setValue(s.stall_minutes)
         form.addRow("Stalled after", self.stall)
+        heading = QLabel("<b>Output folder names</b>")
+        heading.setContentsMargins(0, 8, 0, 0)
+        form.addRow(heading)
+        names = form
+        self.prefix = QLineEdit(s.jobref_prefix)
+        self.prefix.setMaxLength(6)
+        self.prefix.setToolTip("Letters before a JobRef's number (JR in JR324)")
+        self.blank = QLineEdit(s.jobref_blank)
+        self.blank.setMaxLength(6)
+        self.blank.setToolTip("In place of the number when a build's JobRef is left blank (XXX in JRXXX)")
+        self.date = QComboBox()
+        self.date.addItems(list(DATE_FORMATS))
+        self.date.setCurrentText(s.date_format)
+        self.example = QLabel()
+        self.example.setObjectName("NamingExample")
+        names.addRow("JobRef prefix", self.prefix)
+        names.addRow("Date", self.date)
+        names.addRow("Blank JobRef", self.blank)
+        names.addRow("Example", self.example)
         v.addLayout(form)
+        v.addSpacing(6)
+        for w in (self.prefix, self.blank):
+            w.textChanged.connect(self._show_example)
+        self.date.currentTextChanged.connect(self._show_example)
+        self._show_example()
         v.addWidget(QLabel("<b>Machines</b>"))
         self.machines = QTableWidget(0, 2)
         self.machines.setHorizontalHeaderLabels(["Serial", "Name"])
@@ -71,6 +97,27 @@ class SettingsDialog(chrome.DraggableCard, QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         v.addWidget(buttons)
+
+    def _naming(self) -> Naming | None:
+        prefix, blank = valid_prefix(self.prefix.text()), valid_blank(self.blank.text())
+        if not prefix or not blank:
+            return None
+        return Naming(prefix=prefix, blank=blank, date=self.date.currentText())
+
+    def _show_example(self, *_a) -> None:
+        n = self._naming()
+        if n is None:
+            self.example.setText("<span style='color:#c0392b'>The prefix and the blank JobRef "
+                                 "are letters only</span>")
+        else:
+            self.example.setText(f"<b>{n.example()}</b>")
+
+    def accept(self) -> None:
+        if self._naming() is None:
+            chrome.tell(self, "Settings", "The JobRef prefix and the blank JobRef can only "
+                        "be letters (JR, XXX).")
+            return
+        super().accept()
 
     def _path(self, form, label: str, value: str, folder: bool = False) -> QLineEdit:
         edit = QLineEdit(value)
@@ -108,6 +155,9 @@ class SettingsDialog(chrome.DraggableCard, QDialog):
                 machines[serial] = name or serial
         return replace(self._s, input_root=self.input_root.text().strip(),
                        output_root=self.output_root.text().strip(),
-                       generator=self.generator.text().strip(), monitor=self.monitor.text().strip(),
-                       viewer=self.viewer.text().strip(), stall_minutes=self.stall.value(),
-                       machines=machines)
+                       generator=self.generator.text().strip(),
+                       open_generator=self.open_generator.isChecked(),
+                       stall_minutes=self.stall.value(),
+                       machines=machines, jobref_prefix=valid_prefix(self.prefix.text()) or "JR",
+                       jobref_blank=valid_blank(self.blank.text()) or "XXX",
+                       date_format=self.date.currentText())
