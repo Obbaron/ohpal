@@ -31,6 +31,7 @@ from PyQt6.QtCore import (
 from PyQt6.QtGui import (
     QColor,
     QFont,
+    QIcon,
     QKeySequence,
     QPainter,
     QPainterPath,
@@ -48,12 +49,13 @@ from PyQt6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
-from . import theme
+from . import chrome, theme
 
 
 def _muted(text: str, wrap: bool = True) -> QLabel:
@@ -140,8 +142,9 @@ def progress(done: int, total: int, colour: str) -> QProgressBar:
     return bar
 
 
-def section(title: str, body: QWidget | None = None, name: str = "") -> QFrame:
-    """A card: a title and what's under it."""
+def section(title: str, body: QWidget | None = None, name: str = "", tools=()) -> QFrame:
+    """A card: a title (``tools``, icon buttons, at its right) and what's
+    under it."""
     card = QFrame()
     card.setObjectName("Section")
     card.setStyleSheet(f"#Section {{ background: palette(base); border: 1px solid {theme.C['border']};"
@@ -153,7 +156,10 @@ def section(title: str, body: QWidget | None = None, name: str = "") -> QFrame:
     col.setSpacing(8)
     head = QLabel(title)
     head.setStyleSheet("font-size: 14px; font-weight: 600;")
-    col.addWidget(head)
+    if tools:
+        col.addWidget(row(head, *tools, stretch_at=0))
+    else:
+        col.addWidget(head)
     if body is not None:
         col.addWidget(body)
     return card
@@ -163,6 +169,21 @@ def _when(t: datetime | None) -> str:
     return t.astimezone().strftime("%d %b %H:%M") if t else ""
 
 
+POP_OUT = ("Ready for DataHUB", "Exporting", "Stalled")   # when the Folders card offers its popup
+
+
+def _divider() -> QFrame:
+    """A card's divider, above the buttons at its foot."""
+    line = QFrame()
+    line.setFixedHeight(1)
+    line.setStyleSheet(f"QFrame {{ background: {theme.C['border']}; }}")
+    return line
+
+
+def can_delete(b: Build) -> bool:
+    """Whether its output folder may be deleted now: it has one, and DataHUB
+    isn't exporting into it (then there's no Delete at all)."""
+    return b.output_dir is not None and b.status != "Exporting"
 CONFIRM_MS = 1650     # how long an action button says it's done before its next action
 BREAK = "\u200b"      # zero-width space: where a long path may wrap
 
@@ -177,16 +198,16 @@ def breakable(text: str) -> str:
 
 
 class PathLabel(QLabel):
-    """A folder's full path, its name in bold, wrapping where it needs to.
-    Right-click (or Ctrl+C after a click) copies the path itself; ``actions``
-    (text, callback) add to that menu."""
+    """A folder's name in bold (it tells builds apart), wrapping where it
+    needs to; its full path in the tooltip and in :attr:`path`. Right-click
+    (or Ctrl+C after a click) copies the path itself; ``actions`` (text,
+    callback) add to that menu."""
 
     def __init__(self, path: Path, actions=()) -> None:
         super().__init__()
         self.path = str(path)
         self.actions_ = list(actions)
-        parent, name = self.path[: -len(path.name)], path.name
-        self.setText(f"{html.escape(breakable(parent))}<b>{html.escape(breakable(name))}</b>")
+        self.setText(f"<b>{html.escape(breakable(path.name))}</b>")
         self.setTextFormat(Qt.TextFormat.RichText)
         self.setWordWrap(True)
         self.setToolTip(f"{self.path}\nRight-click to copy the path")
@@ -235,6 +256,8 @@ class DropArea(QLabel):
         self.armed = ""                  # "", "ok" or "bad"
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setMinimumHeight(46)
+        # (no right-click menu: Qt's for the Browse link only offers to copy it)
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
         self.linkActivated.connect(lambda _l: self.browse.emit())
         self.arm(None)
 
@@ -244,8 +267,8 @@ class DropArea(QLabel):
         if not files:
             self.armed = ""
             self.setText(self.text_idle)
-            self.setStyleSheet(f"border: 1.5px dashed {C['drop_line']}; border-radius: 8px;"
-                               f" color: {C['muted']}; background: {C['drop_bg']};")
+            self.setStyleSheet(f"QLabel {{ border: 1.5px dashed {C['drop_line']}; border-radius: 8px;"
+                               f" color: {C['muted']}; background: {C['drop_bg']}; }}")
             return
         ok = [f for f in files if f.lower().endswith(QUANTAM_EXTS)]
         self.armed = "ok" if ok else "bad"
@@ -255,8 +278,8 @@ class DropArea(QLabel):
             self.setText(f"Release to add <b>{html.escape(what)}</b>")
         else:
             self.setText("Only a parts CSV or STL")
-        self.setStyleSheet(f"border: 2px solid {colour}; border-radius: 8px; color: {C['text']};"
-                           f" background: {_tint(colour, 0.16)};")
+        self.setStyleSheet(f"QLabel {{ border: 2px solid {colour}; border-radius: 8px; color: {C['text']};"
+                           f" background: {_tint(colour, 0.16)}; }}")
 
 
 def tool_button(icon: str, tip: str, name: str = "") -> QToolButton:
@@ -270,39 +293,109 @@ def tool_button(icon: str, tip: str, name: str = "") -> QToolButton:
     return b
 
 
+class ElidedLabel(QLabel):
+    """One line of text, cut in the middle (…) to fit its width; the whole
+    text in its tooltip. A path keeps its drive and its last folder."""
+
+    def __init__(self, text: str) -> None:
+        super().__init__()
+        self.full = text
+        self.setToolTip(text)
+        self.setMinimumWidth(40)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._fit()
+
+    def _fit(self) -> None:
+        self.setText(self.fontMetrics().elidedText(self.full, Qt.TextElideMode.ElideMiddle,
+                                                   max(self.width(), 40)))
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        self._fit()
+
+
 class PathRow(QWidget):
-    """A folder: its label, its full path, and Copy and Open icons."""
+    """A folder, name first: a folder icon; its label, its name in bold and
+    its parent folder in grey beneath (cut in the middle when long, the full
+    path in its tooltip); Copy and Open icons, and with ``delete`` a red bin
+    left of them. Right-click anywhere on it: Copy path, then ``actions``
+    (2026-12-14, design B)."""
 
     open = pyqtSignal(str)
     copied = pyqtSignal(str)
 
     def __init__(self, label: str, path: Path | None, missing: str = "", name: str = "",
-                 actions=()) -> None:
+                 actions=(), delete=None) -> None:
         super().__init__()
         if name:
             self.setObjectName(name)
+        self.delete_b = None
         g = QGridLayout(self)
         g.setContentsMargins(0, 0, 0, 0)
-        g.setHorizontalSpacing(4)
-        g.setVerticalSpacing(2)
-        g.addWidget(_muted(label, wrap=False), 0, 0, 1, 3)
+        g.setHorizontalSpacing(10)
+        g.setVerticalSpacing(1)
+        icon = QLabel()
+        icon.setPixmap(theme.icon("folder", theme.C["muted"], 18).pixmap(18, 18))
+        g.addWidget(icon, 0, 0, 3, 1, Qt.AlignmentFlag.AlignVCenter)
+        g.addWidget(_muted(label, wrap=False), 0, 1)
+        what = label.lower() if label.lower().endswith("folder") else label.lower() + " folder"
         if path is None:
             lab = QLabel(missing)
             lab.setStyleSheet(f"color: {theme.C['warn']}; font-weight: 600;")
             lab.setWordWrap(True)
-            g.addWidget(lab, 1, 0)
-            g.setColumnStretch(0, 1)
+            g.addWidget(lab, 1, 1)
+            g.setColumnStretch(1, 1)
             return
         self.path = PathLabel(path, actions)
         self.path.setObjectName((name or "Path") + "Text")
-        copy_b = tool_button("copy", f"Copy the path ({label})", (name or "Path") + "Copy")
+        where = str(path)[: -len(path.name)] if path.name else str(path)
+        self.parent_label = ElidedLabel(where)
+        self.parent_label.setObjectName((name or "Path") + "Parent")
+        self.parent_label.setStyleSheet(f"QLabel {{ color: {theme.C['muted']}; font-size: 12px; }}")
+        self.parent_label.setToolTip(str(path))
+        copy_b = tool_button("copy", f"Copy the path ({what})", (name or "Path") + "Copy")
         open_b = tool_button("folder-open", "Open in Explorer", (name or "Path") + "Open")
-        copy_b.clicked.connect(lambda: (self.path.copy(), self.copied.emit(label)))
+        self.copy_b, self.open_b = copy_b, open_b
+        copy_b.clicked.connect(lambda: (self.path.copy(), self._ticked(), self.copied.emit(what)))
         open_b.clicked.connect(lambda: self.open.emit(str(path)))
-        g.addWidget(self.path, 1, 0)
-        g.addWidget(copy_b, 1, 1, Qt.AlignmentFlag.AlignTop)
-        g.addWidget(open_b, 1, 2, Qt.AlignmentFlag.AlignTop)
-        g.setColumnStretch(0, 1)
+        g.addWidget(self.path, 1, 1)
+        g.addWidget(self.parent_label, 2, 1)
+        col = 2
+        if delete is not None:
+            d = self.delete_b = tool_button("trash-can", f"Delete {what}…", (name or "Path") + "Delete")
+            d.setIcon(theme.icon("trash-can", theme.C["bad"], 16))
+            d.setStyleSheet(f"QToolButton:hover {{ background: {theme.C['bad_bg']}; }}")
+            d.clicked.connect(delete)
+            g.addWidget(d, 0, col, 3, 1, Qt.AlignmentFlag.AlignVCenter)
+            col += 1
+        g.addWidget(copy_b, 0, col, 3, 1, Qt.AlignmentFlag.AlignVCenter)
+        g.addWidget(open_b, 0, col + 1, 3, 1, Qt.AlignmentFlag.AlignVCenter)
+        g.setColumnStretch(1, 1)
+
+    TICK_MS = 1200
+
+    def _ticked(self) -> None:
+        """Copy says it's done: a green tick for a moment, then its icon."""
+        b = self.copy_b
+        b.setIcon(QIcon())
+        b.setText("✓")
+        b.setStyleSheet(f"QToolButton {{ background: {theme.C['done']}; color: white; border-radius: 4px;"
+                        " font-weight: 700; padding: 2px 7px; }")
+
+        def back() -> None:
+            try:
+                b.setText("")
+                b.setStyleSheet("")
+                b.setIcon(theme.icon("copy", theme.C["text"], 16))
+            except RuntimeError:
+                pass        # (the row went with a rebuilt panel)
+
+        QTimer.singleShot(self.TICK_MS, back)
+
+    def contextMenuEvent(self, e) -> None:
+        """Right-click anywhere on the row: the path's menu."""
+        if hasattr(self, "path"):
+            self.path._menu(self.path.mapFromGlobal(e.globalPos()))
 
 
 class JobRefFields(QObject):
@@ -483,11 +576,20 @@ class ActionButton(QPushButton):
     COLOUR_IN, OLD_OUT, DONE_IN, TICK = (0, 180), (0, 120), (90, 260), (140, 420)
     BACK = 250
 
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, compact: bool = False, icon: str = "launch") -> None:
         super().__init__(text)
+        self.compact = compact
         self.setProperty("primary", True)
-        self.setMinimumHeight(40)
-        self.setStyleSheet("font-size: 14px;")
+        if compact:
+            # A button's size, as the Folders popup's (while it says it's
+            # done it takes its whole row, then back)
+            self.setStyleSheet(chrome.PRIMARY_QSS)
+            self.setIcon(theme.icon(icon, "#ffffff"))
+        else:
+            self.setMinimumHeight(40)
+            self.setStyleSheet("font-size: 14px;")
+        self._min_w = self.minimumWidth()
+        self._hid: list[QWidget] = []
         self.anim: QVariantAnimation | None = None
         self._from = self._done = self._next = ""
 
@@ -498,6 +600,8 @@ class ActionButton(QPushButton):
         self._next = self.text()
         self._from = from_text or self._next
         self._done = done
+        if self.compact:
+            self._take_row(True)
         self.setText(f"✓  {done}")          # (what it says: tests, screen readers)
         self.setEnabled(False)
         self.anim = QVariantAnimation(self)
@@ -515,7 +619,31 @@ class ActionButton(QPushButton):
         self.anim = None
         self.setText(self._next)
         self.setEnabled(True)
+        if self.compact:
+            self._take_row(False)
         self.update()
+
+    def _take_row(self, on: bool) -> None:
+        """Compact: the whole row while it says it's done (the buttons beside
+        it hidden meanwhile), so a long "done" fits without pushing the
+        panel wider; then back."""
+        row_w = self.parentWidget()
+        if on:
+            if row_w is None:
+                return
+            self._hid = [w for w in row_w.findChildren(QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly)
+                         if w is not self and w.isVisible()]
+            for w in self._hid:
+                w.hide()
+            self.setMinimumWidth(max(self._min_w, row_w.width()))
+        else:
+            for w in self._hid:
+                try:
+                    w.show()
+                except RuntimeError:
+                    pass
+            self._hid = []
+            self.setMinimumWidth(self._min_w)
 
     def frame_at(self, ms: float) -> tuple[float, float, float, float, float]:
         """At ``ms`` in: (how green, the old label's, the done text's
@@ -540,7 +668,8 @@ class ActionButton(QPushButton):
         r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(_mix(blue, green, colour_t))
-        p.drawRoundedRect(r, 4, 4)
+        radius = 6 if self.compact else 4
+        p.drawRoundedRect(r, radius, radius)
         f = QFont(self.font())
         f.setWeight(QFont.Weight.DemiBold)
         p.setFont(f)
@@ -585,6 +714,41 @@ class ActionButton(QPushButton):
         p.end()
 
 
+def status_bar(b: Build) -> QWidget | None:
+    """Printing, Exporting, Stalled and Incomplete: how far, and what's wrong
+    (the panel, under its title; the Folders popup, live)."""
+    e = b.export
+    if b.status == "Printing":
+        return vbox(QLabel(f"<b>Printing: {b.done} of {b.total}</b> layers"),
+                    progress(b.done, b.total, theme.bar_colour("Printing")))
+    if b.status == "Exporting":
+        left = f"  ·  about {max(1, round(b.eta.total_seconds() / 60))} min left" if b.eta else ""
+        box = vbox(QLabel(f"<b>Exporting: {b.done} of {b.total}</b> layers{left}"),
+                   progress(b.done, b.total, theme.C["accent"]))
+        box.setProperty("bar", "exporting")
+        return box
+    if b.status == "Stalled":
+        idle = ""
+        if e is not None and e.last_update is not None:
+            minutes = (datetime.now(timezone.utc) - e.last_update).total_seconds() / 60
+            idle = f", no progress for {round(minutes)} min"
+        head, _, rest = b.stall_note.partition(". ")
+        box = callout("warn", f"Stalled at {b.done} of {b.total} layers{idle}",
+                      f"{head}. {rest}" if rest else head)
+        box.layout().addWidget(progress(b.done, b.total, theme.bar_colour("Stalled")))
+        box.setProperty("bar", "stalled")
+        return box
+    if b.status == "Incomplete":
+        n = len(b.missing)
+        box = callout("bad", f"{n} layer{'s' if n != 1 else ''} with no packets",
+                      f"Layers {format_layers(b.missing)}. {b.done} of {b.total} exported"
+                      + (f", finished {_when(e.last_update)}" if e is not None and e.last_update else "")
+                      + ".")
+        box.setProperty("bar", "incomplete")
+        return box
+    return None
+
+
 class DetailPanel(QScrollArea):
     """The selected build. Printing: what's printed so far, nothing to do yet.
     Not set up: a setup page (its JobRef and name, then Create output folder).
@@ -598,6 +762,9 @@ class DetailPanel(QScrollArea):
     copied = pyqtSignal(str)            # which path was copied
     delete_output = pyqtSignal()        # Delete output folder... (its right-click menu)
     copy_quantam = pyqtSignal()         # Copy QuantAM files (from a folder sharing its JobRef)
+    pop_out = pyqtSignal()              # the Folders card's pop-out icon: the Folders popup
+    monitor = pyqtSignal()              # the Folders card's Open DataHUB Monitor
+    remove_quantam = pyqtSignal(str)    # the X on a QuantAM line: "csv" or "stl"
     copy_started = pyqtSignal()         # copy the BuildStarted file into the output folder
     use_folder = pyqtSignal(str)        # make this output folder (no BuildStarted file) the build's
     viewer = pyqtSignal()
@@ -748,37 +915,7 @@ class DetailPanel(QScrollArea):
             v.addWidget(self._badge(b, badge))
 
     def _status_bar(self, b: Build) -> QWidget | None:
-        """Printing, Exporting, Stalled and Incomplete: how far, and what's wrong."""
-        e = b.export
-        if b.status == "Printing":
-            return vbox(QLabel(f"<b>Printing: {b.done} of {b.total}</b> layers"),
-                        progress(b.done, b.total, theme.bar_colour("Printing")))
-        if b.status == "Exporting":
-            left = f"  ·  about {max(1, round(b.eta.total_seconds() / 60))} min left" if b.eta else ""
-            box = vbox(QLabel(f"<b>Exporting: {b.done} of {b.total}</b> layers{left}"),
-                       progress(b.done, b.total, theme.C["accent"]))
-            box.setProperty("bar", "exporting")
-            return box
-        if b.status == "Stalled":
-            idle = ""
-            if e is not None and e.last_update is not None:
-                minutes = (datetime.now(timezone.utc) - e.last_update).total_seconds() / 60
-                idle = f", no progress for {round(minutes)} min"
-            head, _, rest = b.stall_note.partition(". ")
-            box = callout("warn", f"Stalled at {b.done} of {b.total} layers{idle}",
-                          f"{head}. {rest}" if rest else head)
-            box.layout().addWidget(progress(b.done, b.total, theme.bar_colour("Stalled")))
-            box.setProperty("bar", "stalled")
-            return box
-        if b.status == "Incomplete":
-            n = len(b.missing)
-            box = callout("bad", f"{n} layer{'s' if n != 1 else ''} with no packets",
-                          f"Layers {format_layers(b.missing)}. {b.done} of {b.total} exported"
-                          + (f", finished {_when(e.last_update)}" if e is not None and e.last_update else "")
-                          + ".")
-            box.setProperty("bar", "incomplete")
-            return box
-        return None
+        return status_bar(b)
 
     def _badge(self, b: Build, badge: str) -> QFrame:
         head, _, rest = badge.partition(": ")
@@ -799,11 +936,12 @@ class DetailPanel(QScrollArea):
                 box.layout().addWidget(right(q))
         return box
 
-    def _facts(self, b: Build, fields: JobRefFields | None = None) -> QFrame:
+    def _facts(self, b: Build, fields: JobRefFields | None = None, foot: QWidget | None = None) -> QFrame:
         """What the build is: its layers, spacing, height and parts, its
         .mtt with its print time and data size (export time once exported),
         and (once it's printed) its JobRef, date and name: ``fields`` to edit
-        them, else as text."""
+        them, else as text. ``foot``: under a divider at its bottom (the
+        setup page's Create output folder)."""
         facts = QFrame()
         facts.setObjectName("Facts")
         g = QGridLayout(facts)
@@ -851,18 +989,26 @@ class DetailPanel(QScrollArea):
             g.addWidget(value(b.jobref or "-", "JobRefText"), 7, 0)
             g.addWidget(value(b.folder_date or "-", "DateText"), 7, 1)
             g.addWidget(value(html.escape(breakable(b.folder_name)) or "-", "NameText"), 7, 2, 1, 2)
+        if foot is not None:
+            line = _divider()
+            line.setStyleSheet(f"QFrame {{ background: {theme.C['drop_line']}; }}")   # (on the facts' grey)
+            g.setRowMinimumHeight(9, 6)
+            g.addWidget(line, 10, 0, 1, 4)
+            g.setRowMinimumHeight(11, 4)
+            g.addWidget(foot, 12, 0, 1, 4)
         for c in range(4):
             g.setColumnStretch(c, 1)
         return facts
 
-    def _path_row(self, label: str, path: Path | None, missing: str, name: str, actions=()) -> PathRow:
-        r = PathRow(label, path, missing, name, actions)
+    def _path_row(self, label: str, path: Path | None, missing: str, name: str, actions=(),
+                  delete=None) -> PathRow:
+        r = PathRow(label, path, missing, name, actions, delete)
         r.open.connect(self.open_path)
         r.copied.connect(self.copied)
         return r
 
     def _data_row(self, b: Build) -> PathRow:
-        return self._path_row("Build Data Folder", b.input_dir, "", "DataFolder")
+        return self._path_row("Build data", b.input_dir, "", "DataFolder")
 
     def _big_button(self, v: QVBoxLayout, text: str, name: str) -> QPushButton:
         """The panel's one main action, full width at its bottom."""
@@ -912,9 +1058,15 @@ class DetailPanel(QScrollArea):
         jr, name, date = keep or (b.suggested_jobref(), b.suggested_name(), b.suggested_date())
         self.fields = JobRefFields(b, naming, self.users, jr, date, name, inspect=self.inspect)
         self.fields.use.connect(self.use_folder)
-        v.addWidget(self._facts(b, self.fields))
+        # Create output folder at the facts card's foot, under the JobRef, Date
+        # and Name it uses (2026-12-14, S2); its "done" plays on the Folders
+        # card's Generator button that follows.
+        go = ActionButton("Create output folder", compact=True, icon="folder")
+        go.setObjectName("SetUp")
+        self.action = go
+        QTimer.singleShot(0, lambda key=b.key: self._show_confirm(key))
+        v.addWidget(self._facts(b, self.fields, right(go)))
         v.addWidget(section("Folders", self._data_row(b), "folders"))
-        go = self._big_button(v, "Create output folder", "SetUp")
         go.clicked.connect(lambda: self.set_up.emit(*self.fields.value()))
         self.fields.submit.connect(go.click)
         self.fields.changed.connect(lambda: go.setEnabled(not self.fields.problem()))
@@ -931,13 +1083,41 @@ class DetailPanel(QScrollArea):
             self.fields.left.connect(lambda f=self.fields, b=b: self._renamed(f, b))
         v.addWidget(self._facts(b, self.fields))
         rows = [self._data_row(b),
-                self._path_row("Output Folder", b.output_dir, "", "OutputFolder",
-                               [("Delete output folder…", self.delete_output.emit)])]
-        v.addWidget(section("Folders", vbox(*rows), "folders"))
+                self._path_row("Output", b.output_dir, "", "OutputFolder",
+                               [("Delete output folder…", self.delete_output.emit)] if can_delete(b) else [],
+                               delete=self.delete_output.emit if can_delete(b) else None)]
+        body = vbox(*rows)
+        body.layout().setSpacing(10)
+        if b.status in POP_OUT:
+            # DataHUB's two programs at the card's foot (as in the Folders
+            # popup): Monitor plain, Generator the panel's main action (its
+            # "done" shows there).
+            mon = QPushButton("Open DataHUB Monitor")
+            mon.setObjectName("Monitor")
+            mon.setIcon(theme.icon("launch", theme.C["text"]))
+            mon.clicked.connect(self.monitor)
+            gen = ActionButton("Open DataHUB Generator", compact=True)
+            gen.setObjectName("Generator")
+            gen.clicked.connect(self.generator)
+            self.action = gen
+            QTimer.singleShot(0, lambda key=b.key: self._show_confirm(key))
+            body.layout().addWidget(_divider())
+            buttons = QWidget()
+            h = QHBoxLayout(buttons)
+            h.setContentsMargins(0, 0, 0, 0)
+            h.addWidget(mon)
+            h.addStretch(1)
+            h.addWidget(gen)
+            body.layout().addWidget(buttons)
+        tools = []
+        if b.status in POP_OUT:
+            pop = tool_button("launch", "Pop out: the folders in a small window that stays on top,"
+                              " for DataHUB Generator", "PopOut")
+            pop.clicked.connect(self.pop_out)
+            tools.append(pop)
+        v.addWidget(section("Folders", body, "folders", tools))
         if b.status in ("Exporting", "Stalled", "Incomplete", "Exported"):
             v.addWidget(self._quantam(b))
-        if b.status == "Ready for DataHUB":
-            self._big_button(v, "Open DataHUB Generator", "Generator").clicked.connect(self.generator)
         if b.status == "Exported" and not b.no_build_started:
             self._big_button(v, "Open in AMPM Viewer", "OpenViewer").clicked.connect(self.viewer)
 
@@ -962,24 +1142,30 @@ class DetailPanel(QScrollArea):
         C = theme.C
         lines = []
 
-        def line(mark, colour, name, info):
+        def line(mark, colour, name, info, remove: str = "", file: Path | None = None):
             lab = QLabel(f"<span style='color:{colour};font-weight:600'>{mark}</span>&nbsp; {name}"
                          f"&nbsp;&nbsp;<span style='color:{colour if mark == '✗' else C['muted']}'>{info}</span>")
-            return lab
+            if not remove:
+                return lab
+            x = tool_button("close", f"Remove {file.name}", "Remove" + remove.capitalize())
+            x.clicked.connect(lambda: self.remove_quantam.emit(remove))
+            r = row(lab, x, stretch_at=0)
+            r.label = lab                     # (its text, for tests)
+            return r
 
         chk = b.csv_check
         if e is None or e.parts_csv is None:
             lines.append(line("-", C["muted"], "Parts CSV", "none"))
         elif chk is not None and not chk.ok:
-            csv_line = line("✗", C["bad"], "Parts CSV", f"{chk.passed}/{chk.total} parts")
-            csv_line.setToolTip("Parts CSV mismatch: " + "; ".join(chk.problems))
+            csv_line = line("✗", C["bad"], "Parts CSV", f"{chk.passed}/{chk.total} parts", "csv", e.parts_csv)
+            csv_line.label.setToolTip("Parts CSV mismatch: " + "; ".join(chk.problems))
             lines.append(csv_line)
         else:
             n = f"{chk.passed}/{chk.total} parts" if chk is not None else e.parts_csv.name
-            lines.append(line("✓", C["ok"], "Parts CSV", n))
+            lines.append(line("✓", C["ok"], "Parts CSV", n, "csv", e.parts_csv))
         if e is not None and e.stl is not None:
             supports = e.stl.stem.lower().endswith("_s")
-            lines.append(line("✓", C["ok"], "STL", "supports" if supports else e.stl.name))
+            lines.append(line("✓", C["ok"], "STL", "supports" if supports else e.stl.name, "stl", e.stl))
         else:
             lines.append(line("-", C["muted"], "STL", "none"))
         refused = self.refusal.get(b.key)

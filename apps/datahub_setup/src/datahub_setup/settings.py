@@ -17,6 +17,7 @@ class Settings:
     input_root: str = "D:\\AMPM"
     output_root: str = "D:\\PROCESSED_DATA_ONLY_JRef_plus_date"
     generator: str = ""          # DataHUB Generator's .exe (AMPM Viewer is found: installed_viewer)
+    monitor: str = ""            # DataHUB Monitor's .exe ("": looked for beside the Generator)
     open_generator: bool = True  # Create output folder opens DataHUB Generator too
     stall_minutes: int = 10
     machines: dict = field(default_factory=lambda: dict(DEFAULT_MACHINES))
@@ -155,6 +156,31 @@ def load() -> Settings:
     if s.date_format not in DATE_FORMATS:
         s.date_format = d.date_format
     return s
+
+
+def find_monitor(generator: str) -> str:
+    """DataHUB Monitor's program, looked for beside DataHUB Generator's (in its
+    folder, then the folder above): an .exe with "monitor" in its name. ""
+    if there's none."""
+    if not generator:
+        return ""
+    here = Path(generator).parent
+    for folder in (here, here.parent):
+        try:
+            hits = sorted(p for p in folder.glob("*.exe") if "monitor" in p.name.lower())
+        except OSError:
+            continue
+        if hits:
+            return str(hits[0])
+        try:
+            subs = sorted(d for d in folder.iterdir() if d.is_dir() and "monitor" in d.name.lower())
+        except OSError:
+            subs = []
+        for d in subs:
+            exes = sorted(p for p in d.glob("*.exe") if "monitor" in p.name.lower())
+            if exes:
+                return str(exes[0])
+    return ""
 
 
 def valid_prefix(text) -> str:

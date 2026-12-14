@@ -665,3 +665,20 @@ def test_datahub_log_named_with_a_space(tmp_path):
     assert b.export.finished_at is not None
     (o / "BuildTokens_20260101-000000.log").write_text("1\tt\tid\tFrom <D:\\elsewhere>\n")
     assert dh.export_source(o) == str(d), "by the stamp, not the name: the spaced one is newer"
+
+
+def test_datastore_and_quantam_file_removal(tmp_path):
+    d = dat_build(tmp_path / "in")
+    o = output(tmp_path / "out", d)
+    p = packets(o, range(1, 4))
+    (p / ".cache").mkdir()
+    (p / ".cache" / "layer=00001.parquet").write_bytes(b"x")
+    assert dh.datastore_dirs(o) == [p / ".cache"]
+    assert dh.clear_datastore(o) == [] and dh.datastore_dirs(o) == [] and p.is_dir()
+    csv = o / "JR331_20260612_parts.csv"
+    csv.write_text("x")
+    (o / "config.toml").write_text("[paths]\nparts_csv = 'JR331_20260612_parts.csv'\n")
+    assert dh.viewer_uses(o, csv.name) and not dh.viewer_uses(o, "other.stl")
+    csv.chmod(0o444)
+    dh.remove_quantam_file(csv)
+    assert not csv.exists()

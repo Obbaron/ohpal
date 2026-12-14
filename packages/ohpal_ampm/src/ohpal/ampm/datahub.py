@@ -1404,9 +1404,9 @@ def output_folder_contents(folder: Path) -> FolderContents:
     return FolderContents(files, size, packets, tuple(viewer), quantam)
 
 
-def delete_output_folder(folder: Path) -> list[str]:
-    """Delete an output folder and everything in it (read-only files too).
-    Returns what couldn't be deleted (empty when it's all gone)."""
+def _rmtree(folder: Path) -> list[str]:
+    """Delete a folder and everything in it (read-only files too). Returns
+    what couldn't be deleted (empty when it's all gone)."""
     failed: list[str] = []
 
     def again(func, path, _exc) -> None:
@@ -1421,6 +1421,56 @@ def delete_output_folder(folder: Path) -> list[str]:
     else:
         shutil.rmtree(folder, onerror=again)
     return failed
+
+
+def delete_output_folder(folder: Path) -> list[str]:
+    """Delete an output folder and everything in it (read-only files too).
+    Returns what couldn't be deleted (empty when it's all gone)."""
+    return _rmtree(folder)
+
+
+def datastore_dirs(folder: Path) -> list[Path]:
+    """AMPM Viewer's DataStore folders (``.cache``) in an output folder: in
+    it, or in a folder in it (the packets folder, as the viewer makes it)."""
+    out = []
+    try:
+        subs = [folder] + sorted(p for p in folder.iterdir() if p.is_dir() and not p.name.startswith("."))
+    except OSError:
+        return out
+    for d in subs:
+        c = d / ".cache"
+        if c.is_dir():
+            out.append(c)
+    return out
+
+
+def clear_datastore(folder: Path) -> list[str]:
+    """Delete AMPM Viewer's DataStore in an output folder (the viewer builds
+    it again when the build is next opened). Returns what couldn't be
+    deleted."""
+    failed: list[str] = []
+    for c in datastore_dirs(folder):
+        failed += _rmtree(c)
+    return failed
+
+
+def viewer_uses(folder: Path, name: str) -> bool:
+    """Whether AMPM Viewer's setup in an output folder (its ``config.toml``)
+    names the file ``name`` (a QuantAM CSV or STL it was set up with)."""
+    try:
+        text = (folder / "config.toml").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return f"'{name}'" in text or f'"{name}"' in text
+
+
+def remove_quantam_file(path: Path) -> None:
+    """Remove a QuantAM file from an output folder (read-only too)."""
+    try:
+        path.unlink()
+    except PermissionError:
+        os.chmod(path, stat.S_IWRITE)
+        path.unlink()
 
 
 class FolderInUse(Exception):

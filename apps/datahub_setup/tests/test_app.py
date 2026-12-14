@@ -12,7 +12,28 @@ from datahub_setup.model import CSV, DEFAULT_SORT, JOB, MACHINE, NAME, STARTED, 
 from ohpal.ampm import datahub as dh
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QGuiApplication
-from PyQt6.QtWidgets import QApplication, QFrame, QLabel, QPushButton, QWidget
+from PyQt6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QLabel,
+    QPushButton,
+    QToolButton,
+    QWidget,
+)
+
+
+def wait_until(cond, ms: int = 3000) -> bool:
+    """Events run until ``cond()`` holds (True), or ``ms`` pass (False): for
+    what waits on a timer, without a fixed wait a busy machine can outrun."""
+    import time
+
+    end = time.monotonic() + ms / 1000
+    while time.monotonic() < end:
+        QApplication.processEvents()
+        if cond():
+            return True
+        time.sleep(0.01)
+    return bool(cond())
 
 
 def label(b) -> str:
@@ -128,6 +149,9 @@ def test_panel_per_status(win):
     w.select(key(w, "JR351"))
     assert sections(w) == ["folders"] and has(w, "SetUp")
     assert push(w, "SetUp").text() == "Create output folder"
+    facts = w.panel.widget().findChild(QFrame, "Facts")
+    assert facts.isAncestorOf(push(w, "SetUp")) and push(w, "SetUp").compact, \
+        "at the facts card's foot, under the fields, a button's size"
     b = w.current()
     f = w.panel.fields
     assert (f.jobref.text(), f.date.text(), f.name.text()) == ("JR351", f"{b.info.start_local:%Y%m%d}", "SP_Walls")
@@ -140,12 +164,12 @@ def test_panel_per_status(win):
     assert w.panel.fields.jobref.parent() is facts, "the fields are in the facts"
     gen = push(w, "Generator")
     folders = w.panel.widget().findChildren(QFrame, "Section")[-1]
-    assert gen.mapTo(w.panel.widget(), gen.rect().topLeft()).y() > \
-        folders.mapTo(w.panel.widget(), folders.rect().bottomLeft()).y(), "at the bottom"
+    assert folders.isAncestorOf(gen) and folders.isAncestorOf(push(w, "Monitor")), \
+        "DataHUB's buttons at the Folders card's foot (no big button under it)"
     w.select(key(w, "JR331"))
     t = texts(w)
     assert "Exporting: 80 of 120" in t and "min left" in t and "another build" not in t
-    assert sections(w) == ["folders", "quantam"] and not has(w, "OpenViewer") and not has(w, "Generator")
+    assert sections(w) == ["folders", "quantam"] and not has(w, "OpenViewer") and has(w, "Generator")
     facts = w.panel.widget().findChild(QFrame, "Facts")
     shown = {x.objectName(): x.text() for x in facts.findChildren(QLabel) if x.objectName().endswith("Text")}
     assert shown == {"JobRefText": "JR331", "DateText": "20261110".replace("20261110", w.current().folder_date),
@@ -157,6 +181,7 @@ def test_panel_per_status(win):
     t = texts(w)
     assert "7 layers with no packets" in t and "12, 13, 40-44" in t
     assert not has(w, "OpenViewer"), "not offered for an incomplete export"
+    assert not has(w, "Generator") and not has(w, "Monitor"), "the card's DataHUB buttons: Ready, Exporting, Stalled"
     w.select(key(w, "JR348"))
     assert sections(w) == ["folders", "quantam"]
     viewer = push(w, "OpenViewer")
@@ -890,29 +915,59 @@ def test_the_panel_takes_the_room_it_needs(win):
 
 
 def test_output_folder_shows_its_path(win):
-    """The output folder's full path, which wraps at its separators instead of
-    holding the panel wide; copying it copies the path itself."""
-    from datahub_setup.panel import BREAK, PathLabel
+    """Name first: the folder's name in bold (wrapping at separators rather
+    than holding the panel wide), its parent folder in grey beneath, cut in
+    the middle to fit, the full path in its tooltip; copying copies the path
+    itself."""
+    from datahub_setup.panel import BREAK, PathLabel, PathRow
     from PyQt6.QtWidgets import QApplication
 
     long = Path("D:/PROCESSED_DATA_ONLY/MACHINE_OUTPUT_2026/JR353_Long_Build_Name_From_QuantAM")
     lab = PathLabel(long)
     assert lab.minimumSizeHint().width() < 260, lab.minimumSizeHint()
-    assert lab.text().replace(BREAK, "").endswith(f"<b>{long.name}</b>")
+    assert lab.text().replace(BREAK, "") == f"<b>{long.name}</b>"
     lab.copy()
     assert QApplication.clipboard().text() == str(long)
-    win_path = PureWindowsPath(r"D:\PROCESSED_DATA_ONLY\MACHINE_OUTPUT_2026\JR353_Long_Build_Name")
-    lab = PathLabel(win_path)
-    assert lab.minimumSizeHint().width() < 260, "a Windows path wraps at its backslashes too"
-    lab.copy()
+    win_path = PureWindowsPath(r"D:\PROCESSED_DATA_ONLY_JRef_plus_date\MACHINE_OUTPUT_2026\JR353_Long_Build_Name")
+    row = PathRow("Output", win_path, name="OutputFolder")
+    assert row.minimumSizeHint().width() < 260, "the parent line is cut to fit, the name wraps"
+    assert row.parent_label.full == "D:\\PROCESSED_DATA_ONLY_JRef_plus_date\\MACHINE_OUTPUT_2026\\"
+    assert row.parent_label.toolTip() == str(win_path)
+    row.resize(220, 80)
+    row.show()
+    QApplication.processEvents()
+    assert "…" in row.parent_label.text() and row.parent_label.text().startswith("D:"), "cut in the middle"
+    row.path.copy()
     assert QApplication.clipboard().text() == str(win_path)
+    row.close()
 
     w = win
     w.select(key(w, "JR349"))
     name = w.panel.widget().findChild(QLabel, "OutputFolderText")
     b = w.current()
-    assert name.path == str(b.output_dir)
-    assert str(b.output_dir.parent) in name.text().replace(BREAK, "")
+    assert name.path == str(b.output_dir) and b.output_dir.name in name.text().replace(BREAK, "")
+    parent = w.panel.widget().findChild(QLabel, "OutputFolderParent")
+    assert parent.full.rstrip("/\\") == str(b.output_dir.parent)
+
+
+def test_delete_output_folder_button(win):
+    """The output folder's bin icon, left of Copy and Open (the card's foot
+    has DataHUB's buttons instead); none while DataHUB is exporting into
+    the folder (nor in its right-click menu)."""
+    w = win
+    w.select(key(w, "JR348"))
+    assert w.panel.findChild(QPushButton, "DeleteOutput") is None
+    row = w.panel.findChild(QWidget, "OutputFolder")
+    lay = row.layout()
+    assert lay.indexOf(row.delete_b) < lay.indexOf(row.copy_b) < lay.indexOf(row.open_b)
+    assert w.panel.findChild(QWidget, "DataFolder").delete_b is None, "only the output folder"
+    asked = []
+    w.ask = lambda title, text, yes: (asked.append(title), False)[1]
+    row.delete_b.click()
+    assert asked == ["Delete output folder?"]
+    w.select(key(w, "JR331"))                  # exporting
+    row = w.panel.findChild(QWidget, "OutputFolder")
+    assert row.delete_b is None and row.path.actions_ == []
 
 
 def test_tooltips_wait(qapp):
@@ -1096,7 +1151,6 @@ def test_checked_ago_and_refresh_turns(qapp, win, monkeypatch):
     least one whole turn."""
     from datahub_setup import window as wmod
     from datahub_setup.window import ago_text
-    from PyQt6.QtTest import QTest
 
     assert [ago_text(s) for s in (0, 59, 60, 150, 3599, 3600, 7300, 86400 * 2)] == \
         ["", "", "1m ago", "2m ago", "59m ago", "1h ago", "2h ago", "2d ago"]
@@ -1106,8 +1160,7 @@ def test_checked_ago_and_refresh_turns(qapp, win, monkeypatch):
     monkeypatch.setattr(wmod.theme, "animations_on", lambda: True)
     w.refresh_now()                                    # (threaded=False: done at once)
     assert w.refresh_btn.spinning and w.checked.text() == ""
-    QTest.qWait(w.refresh_btn.TURN_MS + 300)
-    assert not w.refresh_btn.spinning, "stops after the turn under way"
+    assert wait_until(lambda: not w.refresh_btn.spinning), "stops after the turn under way"
     monkeypatch.setattr(wmod.theme, "animations_on", lambda: False)
     w._scanning = True                                 # (a scan under way)
     w.refresh_now()
@@ -1239,3 +1292,190 @@ def test_first_scan_fills_the_list_as_it_reads(qapp, roots):
         assert resets == [], "the same builds: updated in place"
     finally:
         w.close()
+
+
+def _menu(w, job):
+    b = w.build_for(key(w, job))
+    return {a[0]: a[1] for a in w.row_actions(b) if a is not None}
+
+
+def test_row_menu_offers_what_applies(win):
+    """Right-click a build in the list: copy and open its folders, its next
+    step, its files and DataStore; only what applies to it now."""
+    w = win
+    exported = _menu(w, "JR348")
+    assert list(exported) == [
+        "Copy output folder path", "Copy build data folder path", "Open output folder",
+        "Open build data folder", "Open in AMPM Viewer", "Remove parts CSV…", "Remove STL…", "Clear DataStore…"]
+    groups = [[]]
+    for act in w.row_actions(w.build_for(key(w, "JR348"))):
+        groups.append([]) if act is None else groups[-1].append(act[0])
+    assert groups == [["Copy output folder path", "Copy build data folder path"],
+                      ["Open output folder", "Open build data folder"],
+                      ["Open in AMPM Viewer"],
+                      ["Remove parts CSV…", "Remove STL…", "Clear DataStore…"]], "grouped, with dividers between"
+    not_set_up = _menu(w, "JR351")
+    assert "Create output folder" in not_set_up and "Open output folder" not in not_set_up
+    assert "Copy output folder path" not in not_set_up and "Copy build data folder path" in not_set_up
+    assert "Clear DataStore…" not in not_set_up and "Remove parts CSV…" not in not_set_up
+    ready = next(b for b in w.model.builds if b.status == "Ready for DataHUB")
+    assert "Open DataHUB Generator" in {a[0] for a in w.row_actions(ready) if a}
+    incomplete = _menu(w, "JR347")
+    assert "Open in AMPM Viewer" not in incomplete and "Remove STL…" not in incomplete
+
+
+def test_row_menu_actions(win, qapp):
+    w = win
+    w.select(key(w, "JR348"))
+    b = w.current()
+    _menu(w, "JR348")["Copy build data folder path"]()
+    assert QApplication.clipboard().text() == str(b.input_dir)
+    _menu(w, "JR348")["Copy output folder path"]()
+    assert QApplication.clipboard().text() == str(b.output_dir)
+    w.select(key(w, "JR351"))
+    _menu(w, "JR351")["Create output folder"]()
+    b = w.build_for(key(w, "JR351"))
+    assert b.status == "Ready for DataHUB" and b.output_dir.name.startswith("JR351_")
+
+
+def test_remove_quantam_files_and_clear_datastore(win):
+    """The X on a QuantAM line (or the row menu) removes the file after
+    asking, saying when AMPM Viewer was set up with it; Clear DataStore
+    deletes the viewer's DataStore after asking."""
+    w = win
+    w.select(key(w, "JR348"))
+    b = w.current()
+    csv = b.export.parts_csv
+    (b.output_dir / "config.toml").write_text(f"[paths]\nparts_csv = '{csv.name}'\n")
+    x = w.panel.findChild(QToolButton, "RemoveCsv")
+    assert x is not None and w.panel.findChild(QToolButton, "RemoveStl") is not None
+    texts = []
+    w.ask = lambda title, text, yes: (texts.append((title, text)), False)[1]
+    x.click()
+    assert csv.exists() and texts[0][0] == "Remove the parts CSV?" and "AMPM Viewer was set up with it" in texts[0][1]
+    w.ask = lambda *a: True
+    w.panel.findChild(QToolButton, "RemoveCsv").click()
+    assert not csv.exists() and w.current().export.parts_csv is None
+    assert w.panel.findChild(QToolButton, "RemoveCsv") is None, "nothing left to remove"
+    assert w.current().export.datastore
+    _menu(w, "JR348")["Clear DataStore…"]()
+    assert dh.datastore_dirs(b.output_dir) == [] and not w.current().export.datastore
+    assert "Clear DataStore…" not in _menu(w, "JR348")
+
+
+def test_folders_popup(win, qapp, monkeypatch):
+    """The Folders card's pop-out icon (Ready, Exporting, Stalled) opens the
+    Folders popup: the build's two folders with Copy and Open, DataHUB
+    Generator the main button, in every state. It's pinned to that build
+    whatever is selected; live (its progress) while exporting; one at a time;
+    it closes when its output folder goes."""
+    from datahub_setup import chrome
+    from datahub_setup.popup import FoldersPopup
+
+    w = win
+    ready = next(b for b in w.model.builds if b.status == "Ready for DataHUB")
+    w.select(ready.key)
+    pop = w.panel.findChild(QToolButton, "PopOut")
+    assert pop is not None
+    pop.click()
+    p = w.popup
+    assert isinstance(p, FoldersPopup) and p.isVisible() and p.key == ready.key
+    assert p.windowFlags() & Qt.WindowType.WindowStaysOnTopHint
+    assert p.findChild(QLabel, "PopupPill").text() == "Ready for DataHUB"
+    assert p.findChild(QWidget, "PopupBar") is None, "minimal: no progress"
+    gen, mon = p.findChild(QPushButton, "PopupGenerator"), p.findChild(QPushButton, "PopupMonitor")
+    assert gen.styleSheet() == chrome.PRIMARY_QSS and mon.styleSheet() != chrome.PRIMARY_QSS
+    out_row = p.findChild(QWidget, "PopupOutput")
+    out_row.copy_b.click()
+    assert QApplication.clipboard().text() == str(ready.output_dir) and out_row.copy_b.text() == "✓"
+    launched = []
+    monkeypatch.setattr(w, "_launch", lambda which, label, *a, **k: launched.append(which) or True)
+    mon.click()
+    gen.click()
+    assert launched == ["monitor", "generator"]
+
+    w.select(key(w, "JR348"))                         # another build selected: the popup stays
+    assert p.key == ready.key and p.isVisible()
+    for job in ("JR348", "JR351"):                    # exported, not set up: no pop-out
+        w.select(key(w, job))
+        assert w.panel.findChild(QToolButton, "PopOut") is None
+
+    exporting = w.build_for(key(w, "JR331"))
+    w.select(exporting.key)
+    w.panel.findChild(QToolButton, "PopOut").click()
+    assert w.popup is p and p.key == exporting.key, "one at a time: moved to this build"
+    assert p.findChild(QWidget, "PopupBar") is not None, "live: the export's progress"
+    gen, mon = p.findChild(QPushButton, "PopupGenerator"), p.findChild(QPushButton, "PopupMonitor")
+    assert gen.styleSheet() == chrome.PRIMARY_QSS and mon.styleSheet() != chrome.PRIMARY_QSS, "nothing moves"
+    lay = gen.parentWidget().layout()
+    assert lay.indexOf(mon) < lay.indexOf(gen), "Monitor left, Generator right"
+
+    assert p.findChild(QWidget, "PopupOutput").delete_b is None, "exporting: no delete"
+    w.open_folders_popup(ready)
+    w.select(key(w, "JR348"))                  # another build selected: the bin is still the popup's build's
+    w.ask = lambda *a: True
+    p.findChild(QWidget, "PopupOutput").delete_b.click()
+    assert not ready.output_dir.exists() and w.build_for(key(w, "JR348")).output_dir.exists()
+    assert not p.isVisible(), "its output folder deleted: closed"
+
+
+def test_folders_popup_opens_with_datahub_generator(win, monkeypatch):
+    """Opening DataHUB Generator for a build (after Create output folder, or
+    its button) opens the Folders popup for it too."""
+    w = win
+    monkeypatch.setattr(w, "_launch", lambda *a, **k: True)
+    w.settings.open_generator = True
+    w.select(key(w, "JR351"))
+    b = w.current()
+    w.set_up_build(b.suggested_jobref(), b.suggested_name(), b.suggested_date())
+    nb = w.build_for(b.key)
+    assert nb.status == "Ready for DataHUB"
+    assert w.popup is not None and w.popup.isVisible() and w.popup.key == nb.key
+    w.popup.close()
+    w.select(nb.key)
+    w.open_generator()
+    assert w.popup.isVisible() and w.popup.key == nb.key
+
+
+def test_datahub_monitor_found_beside_the_generator(tmp_path):
+    from datahub_setup.settings import find_monitor
+
+    gen = tmp_path / "Renishaw" / "DataHUB Generator" / "DataHUB Generator.exe"
+    gen.parent.mkdir(parents=True)
+    gen.write_text("")
+    assert find_monitor(str(gen)) == "" and find_monitor("") == ""
+    mon = tmp_path / "Renishaw" / "DataHUB Monitor" / "DataHUB Monitor.exe"
+    mon.parent.mkdir()
+    mon.write_text("")
+    assert find_monitor(str(gen)) == str(mon), "in a folder beside the Generator's"
+    side = gen.parent / "DataHubMonitor.exe"
+    side.write_text("")
+    assert find_monitor(str(gen)) == str(side), "beside it first"
+
+
+def test_folders_card_datahub_buttons(win, qapp, monkeypatch):
+    """Ready, Exporting, Stalled: Open DataHUB Monitor (plain) and Open DataHUB
+    Generator (the panel's main action, a button's size) at the Folders
+    card's foot."""
+    from datahub_setup import panel
+
+    w = win
+    launched = []
+    monkeypatch.setattr(w, "_launch", lambda which, label, *a, **k: launched.append(which) or True)
+    w.select(key(w, "JR349"))                  # stalled
+    push(w, "Monitor").click()
+    assert launched == ["monitor"] and w.statusBar().currentMessage() == "DataHUB Monitor opened"
+    gen = push(w, "Generator")
+    assert gen is w.panel.action and gen.compact, "a button's size, as the popup's"
+    w.resize(1460, 880)
+    w.show()
+    assert wait_until(lambda: 0 < gen.width() < w.panel.width() / 2)
+    narrow = gen.width()
+    row_w = gen.parentWidget().width()
+    w.panel.confirm(w.current().key, "Output folder created  ·  DataHUB Generator opened")
+    assert wait_until(lambda: not push(w, "Monitor").isVisible())
+    gen = push(w, "Generator")
+    assert gen.minimumWidth() >= row_w - 1, "takes its row while it says it's done (no wider than the panel)"
+    assert w.panel.horizontalScrollBar().maximum() == 0
+    assert wait_until(lambda: push(w, "Monitor").isVisible(), panel.CONFIRM_MS + 3000), "then back"
+    assert push(w, "Generator").minimumWidth() < narrow + 1

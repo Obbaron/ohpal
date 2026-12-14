@@ -14,6 +14,7 @@ from PyQt6.QtCore import (
     QEvent,
     QItemSelectionModel,
     QObject,
+    QPoint,
     QRect,
     QRunnable,
     QSize,
@@ -41,6 +42,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMenu,
     QSplitter,
     QStatusBar,
     QTableView,
@@ -68,6 +70,7 @@ from .model import (
     TickDelegate,
 )
 from .panel import DetailPanel, _muted
+from .popup import FoldersPopup
 from .settings_dialog import SettingsDialog
 
 FULL_SCAN_MS = 60_000      # every build, every minute
@@ -219,6 +222,7 @@ class MainWindow(QMainWindow):
         self._scanning = False
         self._rescan_again = False
         self._manual = False             # a Refresh click's scan is under way
+        self.popup: FoldersPopup | None = None   # the Folders popup (one at a time)
         self.selected_key = None
         self._saved_machine = ""          # the machine filter from last time
         self._panel_user = False         # the panel's width was dragged: keep it
@@ -337,6 +341,8 @@ class MainWindow(QMainWindow):
         self.table.setSortingEnabled(True)
         self.table.selectionModel().selectionChanged.connect(self._selection_changed)
         self.table.dropped_on.connect(self._dropped_on_row)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._row_menu)
 
         self.panel = DetailPanel(self.settings)
         self.panel.users = self.jobref_users
@@ -345,9 +351,12 @@ class MainWindow(QMainWindow):
         self.panel.set_up.connect(self.set_up_build)
         self.panel.rename.connect(self.rename_build)
         self.panel.generator.connect(self.open_generator)
+        self.panel.monitor.connect(self.open_monitor)
+        self.panel.pop_out.connect(lambda: self.open_folders_popup())
         self.panel.delete_output.connect(self.delete_output_folder)
         self.panel.quantam_from = self.quantam_from
         self.panel.copy_quantam.connect(self.copy_shared_quantam)
+        self.panel.remove_quantam.connect(self.remove_quantam)
         self.panel.viewer.connect(self.open_viewer)
         self.panel.open_path.connect(self.open_path)
         self.panel.copied.connect(lambda what: self.statusBar().showMessage(f"Copied the {what}'s path.", 5000))
@@ -523,6 +532,7 @@ class MainWindow(QMainWindow):
         self._reselect()
         b = self.current()
         self.panel.show_build(b)
+        self._sync_popup()
         builds = self.model.builds
         counts = [f"{len(builds)} build" + ("" if len(builds) == 1 else "s")]
         for status in ("Printing", "Exporting", "Stalled", "Incomplete"):
@@ -681,7 +691,9 @@ class MainWindow(QMainWindow):
                            from_text="Create output folder")
         b = copy.copy(b)
         b.output_dir = folder
-        self._rerun(b)
+        nb = self._rerun(b)
+        if opened:
+            self.open_folders_popup(nb)     # (the folders to paste into it, on top)
         self.rescan()          # (repeated JobRefs are worked out across builds)
 
     def rename_build(self, typed: str, name: str, date: str = "") -> None:
@@ -728,16 +740,18 @@ class MainWindow(QMainWindow):
         self._rerun(b)
         self.statusBar().showMessage(f"Copied {dest.name} into {b.output_dir.name}.", 8000)
 
-    def delete_output_folder(self) -> None:
-        """Delete output folder... (the Output Folder's right-click menu):
+    def delete_output_folder(self, key=None) -> None:
+        """Delete output folder... (the output folder's bin icon or right-click
+        menu; ``key``: the Folders popup's build, else the selected one):
         after saying what goes with it (AMPM Viewer's DataStore and setup
         above all), deletes it, permanently. Not while DataHUB is exporting."""
-        b = self.current()
+        b = self.build_for(key) if key is not None else self.current()
         if b is None or b.output_dir is None:
             return
         folder = b.output_dir
         if b.status == "Exporting":
-            chrome.tell(self, "Delete output folder", "DataHUB is exporting into it. Stop the export first.")
+            chrome.tell(self._dialog_parent or self, "Delete output folder",
+                        "DataHUB is exporting into it. Stop the export first.")
             return
         c = dh.output_folder_contents(folder)
         size = dh.format_size(c.size) if c.size else "empty"
@@ -756,7 +770,7 @@ class MainWindow(QMainWindow):
 
         def done(failed) -> None:
             if failed:
-                chrome.tell(self, "Delete output folder",
+                chrome.tell(self._dialog_parent or self, "Delete output folder",
                             f"{len(failed)} files in {folder.name} couldn't be deleted"
                             " (open in another program?).")
             else:
@@ -783,6 +797,108 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Copied {dest.name} into {name}.", 8000)
         self.rescan()
 
+    # -- the row menu (right-click a build in the list) -------------------------
+    def row_actions(self, b: dh.Build) -> list:
+        """What a build's right-click menu offers, as (text, callback) with
+        None (a divider) between groups: copy, open, its next step, its
+        files and DataStore. Only what applies to it now."""
+        e = b.export
+        opens = []
+        if b.output_dir is not None:
+            opens.append(("Open output folder", lambda: self.open_path(str(b.output_dir))))
+        opens.append(("Open build data folder", lambda: self.open_path(str(b.input_dir))))
+        copies = []
+        if b.output_dir is not None:
+            copies.append(("Copy output folder path", lambda: self._copy(str(b.output_dir), "output folder path")))
+        copies.append(("Copy build data folder path",
+                       lambda: self._copy(str(b.input_dir), "build data folder path")))
+        main = []
+        if b.status == "Not set up":
+            main.append(("Create output folder",
+                         lambda: self.set_up_build(b.suggested_jobref(), b.suggested_name(), b.suggested_date())))
+        if b.status == "Ready for DataHUB":
+            main.append(("Open DataHUB Generator", self.open_generator))
+        if b.status == "Exported" and not b.no_build_started:
+            main.append(("Open in AMPM Viewer", self.open_viewer))
+        files = []
+        if e is not None and e.parts_csv is not None:
+            files.append(("Remove parts CSV…", lambda: self.remove_quantam("csv")))
+        if e is not None and e.stl is not None:
+            files.append(("Remove STL…", lambda: self.remove_quantam("stl")))
+        if b.output_dir is not None and dh.datastore_dirs(b.output_dir):
+            files.append(("Clear DataStore…", self.clear_datastore))
+        acts: list = []
+        for group in (copies, opens, main, files):
+            if group:
+                acts += [None, *group] if acts else group
+        return acts
+
+    def _row_menu(self, pos) -> None:
+        idx = self.table.indexAt(pos)
+        if not idx.isValid():
+            return
+        b = self.model.builds[self.proxy.mapToSource(idx).row()]
+        self.select(b.key)
+        menu = QMenu(self)
+        for act in self.row_actions(b):
+            if act is None:
+                menu.addSeparator()
+            else:
+                menu.addAction(act[0], act[1])
+        menu.exec(self.table.viewport().mapToGlobal(pos))
+
+    def _copy(self, text: str, what: str) -> None:
+        QApplication.clipboard().setText(text)
+        self.statusBar().showMessage(f"Copied the {what}: {text}", 5000)
+
+    def remove_quantam(self, kind: str) -> None:
+        """Remove the parts CSV or STL from the output folder (the X on its
+        line in the QuantAM card, or the row menu), after asking."""
+        b = self.current()
+        e = b.export if b is not None else None
+        path = None if e is None else e.parts_csv if kind == "csv" else e.stl
+        if path is None:
+            return
+        what = "parts CSV" if kind == "csv" else "STL"
+        text = f"<b>{html.escape(path.name)}</b> is deleted from {html.escape(b.output_dir.name)}."
+        if dh.viewer_uses(b.output_dir, path.name):
+            text += (f"<br><br><span style='color:{theme.C['warn']}'>⚠&nbsp; AMPM Viewer was set up with it"
+                     " (its config.toml): it will need another.</span>")
+        if not self.ask(f"Remove the {what}?", text, "Remove"):
+            return
+        try:
+            dh.remove_quantam_file(path)
+        except OSError as exc:
+            chrome.tell(self, f"Remove the {what}", f"{path.name} couldn't be removed: {exc}")
+            return
+        self._rerun(b)
+        self.statusBar().showMessage(f"Removed {path.name}", 8000)
+
+    def clear_datastore(self) -> None:
+        """Clear DataStore (the row menu): delete AMPM Viewer's DataStore,
+        after asking; the viewer builds it again when the build is opened."""
+        b = self.current()
+        if b is None or b.output_dir is None or not dh.datastore_dirs(b.output_dir):
+            return
+        if not self.ask("Clear the DataStore?",
+                        f"AMPM Viewer's DataStore for <b>{html.escape(b.output_dir.name)}</b> is deleted."
+                        " The viewer builds it again the next time the build is opened there,"
+                        " which can take a while.", "Clear"):
+            return
+        key = b.key
+
+        def done(failed) -> None:
+            if failed:
+                chrome.tell(self, "Clear the DataStore",
+                            f"{len(failed)} files couldn't be deleted (is AMPM Viewer open on it?).")
+            else:
+                self.statusBar().showMessage("DataStore cleared", 8000)
+            nb = self.build_for(key)
+            if nb is not None:
+                self._rerun(nb)
+
+        self._run(lambda _p: dh.clear_datastore(b.output_dir), done)
+
     def open_path(self, path: str) -> None:
         QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
@@ -796,6 +912,65 @@ class MainWindow(QMainWindow):
         b = self.current()
         if self._launch("generator", "DataHUB Generator") and b is not None:
             self.panel.confirm(b.key, "DataHUB Generator opened")
+            if b.output_dir is not None:
+                self.open_folders_popup(b)  # (the folders to paste into it, on top)
+
+    def open_monitor(self) -> None:
+        if self._launch("monitor", "DataHUB Monitor"):
+            self.statusBar().showMessage("DataHUB Monitor opened", 5000)
+
+    # -- the Folders popup -------------------------------------------------------
+    def open_folders_popup(self, b: dh.Build | None = None) -> None:
+        """The Folders popup for ``b`` (the selected build): its folders in a
+        small window that stays on top, for DataHUB Generator. One at a
+        time: opening another moves it to that build."""
+        b = b or self.current()
+        if b is None or b.output_dir is None:
+            return
+        if self.popup is None:
+            p = self.popup = FoldersPopup()
+            p.generator.connect(lambda: self._launch("generator", "DataHUB Generator"))
+            p.monitor.connect(lambda: self._launch("monitor", "DataHUB Monitor"))
+            p.open_path.connect(self.open_path)
+            p.copied.connect(lambda what: self.statusBar().showMessage(f"Copied the {what}'s path.", 5000))
+            p.delete.connect(self._delete_from_popup)
+        was_open = self.popup.isVisible()
+        self.popup.show_build(b)
+        if not was_open:
+            self.popup.move(self._popup_place())
+        self.popup.show()
+        self.popup.raise_()
+
+    def _delete_from_popup(self, key) -> None:
+        """The popup's bin: its build's output folder, the questions over the
+        popup (it stays on top of the main window)."""
+        self._dialog_parent = self.popup
+        try:
+            self.delete_output_folder(key)
+        finally:
+            self._dialog_parent = None
+
+    def _popup_place(self) -> QPoint:
+        """Where it was last, if that's on a screen; else the main window's
+        top-right corner, inside it."""
+        pos = uistate.store().value("popup/pos")
+        if isinstance(pos, QPoint) and QGuiApplication.screenAt(pos) is not None:
+            return pos
+        g = self.frameGeometry()
+        return QPoint(g.right() - self.popup.width() - 24, g.top() + 56)
+
+    def _sync_popup(self) -> None:
+        """The popup follows its build (not the selection): a renamed folder,
+        the export's progress; it closes if the build or its output folder
+        has gone."""
+        p = self.popup
+        if p is None or not p.isVisible():
+            return
+        b = self.build_for(p.key)
+        if b is None or b.output_dir is None:
+            p.close()
+        else:
+            p.show_build(b)
 
     def _launch(self, which: str, label: str, args: list[str] | None = None, quiet: bool = False) -> bool:
         """Start DataHUB Generator (where Settings says) or AMPM Viewer (where
@@ -809,6 +984,8 @@ class MainWindow(QMainWindow):
                 return False
         else:
             program = getattr(self.settings, which)
+            if which == "monitor" and not program:
+                program = settings_mod.find_monitor(self.settings.generator)
         if not program or not Path(program).exists():
             if quiet:
                 self.statusBar().showMessage(f"{label} wasn't opened: set where it is installed "
@@ -852,8 +1029,10 @@ class MainWindow(QMainWindow):
         self.select(b.key)
         self.add_files(b, files)
 
+    _dialog_parent = None       # (the Folders popup, while its bin's question is asked)
+
     def _ask(self, title: str, text: str, yes: str) -> bool:
-        return chrome.ask(self, title, text, ok_text=yes)
+        return chrome.ask(self._dialog_parent or self, title, text, ok_text=yes)
 
     def add_files(self, b: dh.Build | None, files: list) -> None:
         """QuantAM files dropped or browsed for: sorted by content, checked
@@ -1095,6 +1274,8 @@ class MainWindow(QMainWindow):
         return super().event(event)
 
     def closeEvent(self, e) -> None:
+        if self.popup is not None:
+            self.popup.close()
         self.save_ui()
         self.full.stop()
         self.quick.stop()

@@ -86,6 +86,10 @@ QStatusBar::item { border: none; }
 #BuildTitle { font-size: 20px; font-weight: 600; }
 #PathBox { background: palette(base); border: 1px solid palette(mid); border-radius: 8px; }
 #CheckBox { background: palette(alternate-base); border-radius: 8px; }
+QMenu { background: palette(base); border: 1px solid palette(mid); padding: 4px 0; }
+QMenu::item { padding: 5px 28px 5px 14px; }
+QMenu::item:selected { background: palette(highlight); color: palette(highlighted-text); }
+QMenu::separator { height: 1px; background: palette(mid); margin: 4px 8px; }
 """
 
 

@@ -25,7 +25,7 @@ from PyQt6.QtWidgets import (
 )
 
 from . import chrome
-from .settings import Settings, valid_blank, valid_prefix
+from .settings import Settings, find_monitor, valid_blank, valid_prefix
 
 
 class SettingsDialog(chrome.DraggableCard, QDialog):
@@ -45,6 +45,9 @@ class SettingsDialog(chrome.DraggableCard, QDialog):
         self.open_generator = QCheckBox("Open it when an output folder is created")
         self.open_generator.setChecked(s.open_generator)
         form.addRow("", self.open_generator)
+        self.monitor = self._path(form, "DataHUB Monitor", s.monitor)
+        found = find_monitor(s.generator)
+        self.monitor.setPlaceholderText(found or "Not found beside DataHUB Generator")
         self.stall = QSpinBox()
         self.stall.setRange(1, 24 * 60)
         self.stall.setSuffix(" min without progress")
@@ -154,6 +157,7 @@ class SettingsDialog(chrome.DraggableCard, QDialog):
         return replace(self._s, input_root=self.input_root.text().strip(),
                        output_root=self.output_root.text().strip(),
                        generator=self.generator.text().strip(),
+                       monitor=self.monitor.text().strip(),
                        open_generator=self.open_generator.isChecked(),
                        stall_minutes=self.stall.value(),
                        machines=machines, jobref_prefix=valid_prefix(self.prefix.text()) or "JR",
