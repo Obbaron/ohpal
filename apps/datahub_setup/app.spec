@@ -12,18 +12,18 @@ VERSION = re.search(r'__version__ = "([^"]+)"',
                     Path(SPECPATH, "src/datahub_setup/__init__.py").read_text()).group(1)  # noqa: F821
 ICON = str(Path(SPECPATH, "src", "datahub_setup", "assets", "datahub-setup.ico"))  # noqa: F821
 
-# Only what the app imports. It uses ohpal.ampm.datahub, whose parts CSV check
-# reads the CSV and the .dhxml with ohpal.ampm.parts and ohpal.core (polars and
-# numpy); PyInstaller follows those imports itself. ohpal.ampm loads its
-# pipeline only when used, so none of it comes along. (Listing every ohpal
-# module, as AMPM Viewer's spec does, brought in SciPy, scikit-learn, trimesh,
-# Shapely and the rest: 514 MB, see EXCLUDES.)
+# Only what the app imports: ohpal.ampm.datahub and setup_build, which use the
+# standard library alone (the parts CSV check too, since 2026-12-14: no numpy or
+# polars, ~200 MB less and no slow first load). ohpal.ampm loads its pipeline
+# only when used, so none of it comes along. (Listing every ohpal module, as
+# AMPM Viewer's spec does, brought in SciPy, scikit-learn, trimesh, Shapely and
+# the rest: 514 MB, see EXCLUDES.)
 #
 # Never needed, though reachable from what is: kept out so an optional import
 # somewhere can't bring them back.
 EXCLUDES = [
-    # AMPM Viewer's analysis stack
-    "scipy", "sklearn", "joblib", "threadpoolctl", "trimesh", "networkx",
+    # AMPM Viewer's analysis stack, and its dataframes and arrays
+    "numpy", "polars", "scipy", "sklearn", "joblib", "threadpoolctl", "trimesh", "networkx",
     "shapely", "rtree", "matplotlib", "vispy",
     # spreadsheets (ohpal.samples), plotting and dataframe extras of polars
     "openpyxl", "et_xmlfile", "fastexcel", "xlsxwriter", "pyarrow", "pandas",
@@ -31,11 +31,11 @@ EXCLUDES = [
     # development tools, in the environment but never run by the app
     "pytest", "_pytest", "pluggy", "iniconfig", "py", "pygments", "setuptools",
     "pkg_resources", "_distutils_hack", "IPython", "jinja2",
-    # the rest of the workspace: of ohpal.ampm, the app uses datahub, parts and
-    # setup_build (and ohpal.core); its __init__ names the others for editors
-    "ohpal.samples", "ampm_viewer",
+    # the rest of the workspace: of ohpal.ampm, the app uses datahub and
+    # setup_build; its __init__ names the others for editors
+    "ohpal.samples", "ohpal.core", "ampm_viewer",
     *(f"ohpal.ampm.{m}" for m in (
-        "batch", "cluster_cache", "clustering", "config", "correction", "datastore",
+        "parts", "batch", "cluster_cache", "clustering", "config", "correction", "datastore",
         "mask_cache", "masking", "parameters", "sampling", "stacked", "stats",
         "stl_stream", "template")),
     # unused parts of Python and Qt
@@ -45,9 +45,8 @@ EXCLUDES = [
 
 a = Analysis(  # noqa: F821
     ["src/datahub_setup/__main__.py"],
-    # ohpal.* is a namespace package over the workspace's packages: each
-    # package's src folder is on the path, so ohpal.core is found too.
-    pathex=["src", "../../packages/ohpal_ampm/src", "../../packages/ohpal_core/src"],
+    # ohpal.* is a namespace package over the workspace's packages.
+    pathex=["src", "../../packages/ohpal_ampm/src"],
     datas=[("src/datahub_setup/assets", "datahub_setup/assets")],
     hiddenimports=["PyQt6.QtSvg"],
     excludes=EXCLUDES,

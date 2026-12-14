@@ -19,8 +19,8 @@ Moving and resizing are handed to the system (``startSystemMove`` /
 """
 from __future__ import annotations
 
-from PyQt6.QtCore import QSize, Qt
-from PyQt6.QtGui import QIcon
+from PyQt6.QtCore import QSize, Qt, QVariantAnimation
+from PyQt6.QtGui import QIcon, QPainter, QPixmap
 from PyQt6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
@@ -33,6 +33,61 @@ from PyQt6.QtWidgets import (
 )
 
 from . import theme
+
+
+class SpinButton(QToolButton):
+    """A title-bar icon button that turns its icon while something it
+    started runs (Refresh): :meth:`spin` starts, :meth:`stop` lets the turn
+    under way finish (so a quick refresh still shows one whole turn). With
+    Windows' animations off it doesn't turn (the caller shows text instead)."""
+
+    TURN_MS = 700
+
+    def __init__(self, name: str, color: str, px: int = 18, parent=None) -> None:
+        super().__init__(parent)
+        self.px = px
+        self.set_icon(name, color)
+        self.anim = QVariantAnimation(self, startValue=0.0, endValue=360.0, duration=self.TURN_MS)
+        self.anim.valueChanged.connect(self._turn)
+        self.anim.finished.connect(lambda: self.setIcon(self._icon))
+
+    def set_icon(self, name: str, color: str) -> None:
+        self._icon = theme.icon(name, color, self.px)
+        self._base = self._icon.pixmap(QSize(self.px, self.px), 2.0)
+        self.setIcon(self._icon)
+        self.setIconSize(QSize(self.px, self.px))
+
+    @property
+    def spinning(self) -> bool:
+        return self.anim.state() == QVariantAnimation.State.Running
+
+    def spin(self) -> None:
+        if not theme.animations_on():
+            return
+        self.anim.setLoopCount(-1)
+        if not self.spinning:
+            self.anim.start()
+
+    def stop(self) -> None:
+        """Finish the turn under way, then stop."""
+        if self.spinning:
+            self.anim.setLoopCount(self.anim.currentLoop() + 1)
+
+    def _turn(self, angle) -> None:
+        base = self._base
+        pm = QPixmap(base.size())
+        pm.setDevicePixelRatio(base.devicePixelRatio())
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        c = self.px / 2
+        p.translate(c, c)
+        p.rotate(float(angle))
+        p.translate(-c, -c)
+        p.drawPixmap(0, 0, base)
+        p.end()
+        self.setIcon(QIcon(pm))
+
 
 BAR_HEIGHT = 40          # px; also the window buttons' height (the bar holds the search box)
 _BUTTON_WIDTH = 46

@@ -8,11 +8,11 @@ from pathlib import Path, PureWindowsPath
 
 import tree
 from datahub_setup import settings as sm
-from datahub_setup.model import CSV, JOB, MACHINE, NAME, STARTED, STATUS
+from datahub_setup.model import CSV, DEFAULT_SORT, JOB, MACHINE, NAME, STARTED, STATUS
 from ohpal.ampm import datahub as dh
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QGuiApplication
-from PyQt6.QtWidgets import QFrame, QLabel, QPushButton
+from PyQt6.QtWidgets import QApplication, QFrame, QLabel, QPushButton, QWidget
 
 
 def label(b) -> str:
@@ -377,7 +377,7 @@ def test_scans_in_the_background(qapp, roots):
     while not w.model.builds and time.time() < deadline:
         qapp.processEvents()
         time.sleep(0.02)
-    assert len(w.model.builds) == 9 and w.checked.text().startswith("Checked ")
+    assert len(w.model.builds) == 9 and w.checked.text() == "" and w.checked.toolTip().startswith("Checked ")
     w.close()
 
 
@@ -621,6 +621,34 @@ def test_name_column_resizable_and_fills(win, qapp):
     assert head.sectionSize(NAME) >= 80, "never below its minimum"
 
 
+def test_shrinking_the_list_takes_empty_space_before_name(win, qapp):
+    """Narrowing the list (the splitter, the window) first takes the empty
+    space after the last column, then Name."""
+    from datahub_setup.model import NAME
+
+    w = win
+    w.resize(1460, 880)
+    w.show()
+    qapp.processEvents()
+    w.split.setSizes([1060, 400])            # (room for Name to give some up)
+    qapp.processEvents()
+    head, view = w.table.horizontalHeader(), w.table.viewport()
+    assert head.sectionSize(NAME) >= 260
+    head.resizeSection(NAME, head.sectionSize(NAME) - 100)   # 100 px empty after DataStore
+    qapp.processEvents()
+    name = head.sectionSize(NAME)
+    assert view.width() - head.length() == 100
+    sizes = w.split.sizes()
+    w.split.setSizes([sizes[0] - 60, sizes[1] + 60])
+    qapp.processEvents()
+    lost = 100 - (view.width() - head.length())
+    assert lost > 0 and head.sectionSize(NAME) == name, "the empty space went first"
+    sizes = w.split.sizes()
+    w.split.setSizes([sizes[0] - 100, sizes[1] + 100])
+    qapp.processEvents()
+    assert view.width() - head.length() == 0 and head.sectionSize(NAME) < name, "then Name"
+
+
 def test_export_without_build_started(win, roots, qapp):
     """DataHUB run into a folder without the BuildStarted file: found from its
     log, shown with its real status and a warning whose button copies the
@@ -781,8 +809,8 @@ def test_opens_to_fit_the_screen(win):
 
 def test_remembers_the_ui(win, roots, monkeypatch):
     """Closed and opened again, it's as you left it: its size and place, the
-    column widths, the sort, the machine filter, the selected build and the
-    panel's width (once you've dragged it)."""
+    column widths, the machine filter, the selected build and the panel's
+    width (once you've dragged it). Not the sort: it opens newest first."""
     from datahub_setup.window import MainWindow
     from PyQt6.QtCore import QRect
 
@@ -797,8 +825,7 @@ def test_remembers_the_ui(win, roots, monkeypatch):
     w.setGeometry(QRect(40, 30, 760, 700))
     w.split.setSizes([300, 460])
     w._panel_dragged()
-    chain, panel = list(w.proxy.chain), w.split.sizes()[1]
-    shown = rows(w)
+    panel = w.split.sizes()[1]
     w.close()
 
     monkeypatch.setattr(MainWindow, "_fits_a_screen", lambda self, size: True)   # the test screen is small
@@ -809,8 +836,9 @@ def test_remembers_the_ui(win, roots, monkeypatch):
     try:
         h2 = w2.table.horizontalHeader()
         assert (h2.sectionSize(MACHINE), h2.sectionSize(STATUS)) == (151, 117)
-        assert w2.proxy.chain[:2] == chain[:2] and h2.sortIndicatorSection() == JOB
-        assert w2.machine.currentText() == "MAIN" and rows(w2) == shown
+        assert w2.proxy.chain == DEFAULT_SORT
+        assert (h2.sortIndicatorSection(), h2.sortIndicatorOrder()) == (STARTED, Qt.SortOrder.DescendingOrder)
+        assert w2.machine.currentText() == "MAIN" and rows(w2) == ["JR351", "JR350", "JR348", "JR331"]
         assert w2.current().job == "JR348"
         assert w2.size() == w.size() and w2.y() == w.y()   # (x: Qt keeps it on the small test screen)
         assert w2.split.sizes()[1] == panel and w2._panel_user
@@ -1060,3 +1088,154 @@ def test_use_this_folder_not_offered_for_another_builds(win):
     w.select(key(w, "JR350r"))                  # JR350's .mtt again: JR350's folder uses it
     f = w.panel.fields
     assert "already in use by" in f.warning.text() and f.use_btn.isHidden()
+
+
+def test_checked_ago_and_refresh_turns(qapp, win, monkeypatch):
+    """The title bar says how long ago the folders were checked (nothing
+    within the minute); Refresh turns its icon until its scan is done, at
+    least one whole turn."""
+    from datahub_setup import window as wmod
+    from datahub_setup.window import ago_text
+    from PyQt6.QtTest import QTest
+
+    assert [ago_text(s) for s in (0, 59, 60, 150, 3599, 3600, 7300, 86400 * 2)] == \
+        ["", "", "1m ago", "2m ago", "59m ago", "1h ago", "2h ago", "2d ago"]
+    w = win
+    w._show_checked(now=w.checked_at + 150)
+    assert w.checked.text() == "2m ago"
+    monkeypatch.setattr(wmod.theme, "animations_on", lambda: True)
+    w.refresh_now()                                    # (threaded=False: done at once)
+    assert w.refresh_btn.spinning and w.checked.text() == ""
+    QTest.qWait(w.refresh_btn.TURN_MS + 300)
+    assert not w.refresh_btn.spinning, "stops after the turn under way"
+    monkeypatch.setattr(wmod.theme, "animations_on", lambda: False)
+    w._scanning = True                                 # (a scan under way)
+    w.refresh_now()
+    assert not w.refresh_btn.spinning and w.checked.text() == "Checking..."
+
+
+def test_drop_area_lights_up_while_files_are_held(qapp, win):
+    """Files held over the panel light the QuantAM drop area: ready for a
+    CSV or STL, red for anything else; back to normal when they leave or
+    are dropped."""
+    from PyQt6.QtCore import QMimeData, QPointF, QUrl
+    from PyQt6.QtGui import QDragEnterEvent, QDragLeaveEvent
+
+    w = win
+    w.select(key(w, "JR348"))
+    d = w.panel._drop_area()
+    assert d is not None and d.armed == "" and "Browse" in d.text()
+
+    def hold(*names):
+        m = QMimeData()
+        m.setUrls([QUrl.fromLocalFile(f"/x/{n}") for n in names])
+        e = QDragEnterEvent(QPointF(10, 10).toPoint(), Qt.DropAction.CopyAction, m,
+                            Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        QApplication.sendEvent(w.panel.viewport(), e)
+        return m
+
+    hold("JR348_parts.csv")
+    assert d.armed == "ok" and "Release to add <b>JR348_parts.csv</b>" in d.text()
+    QApplication.sendEvent(w.panel.viewport(), QDragLeaveEvent())
+    assert d.armed == "" and "Browse" in d.text()
+    hold("a.stl", "b.csv")
+    assert d.armed == "ok" and "2 files" in d.text()
+    QApplication.sendEvent(w.panel.viewport(), QDragLeaveEvent())
+    hold("notes.txt")
+    assert d.armed == "bad" and d.text() == "Only a parts CSV or STL"
+    QApplication.sendEvent(w.panel.viewport(), QDragLeaveEvent())
+
+
+def test_delete_output_folder(win, qapp):
+    """Delete output folder... (the Output Folder's right-click menu) says
+    what goes with it, AMPM Viewer's DataStore above all, then deletes it:
+    the build is Not set up again. Not while DataHUB is exporting."""
+    from unittest import mock
+
+    w = win
+    w.select(key(w, "JR348"))                  # exported, with a DataStore
+    row = w.panel.findChild(QWidget, "OutputFolder")
+    assert row.path.actions_[0][0] == "Delete output folder…"
+    folder = w.current().output_dir
+    asked = []
+    w.ask = lambda title, text, yes: (asked.append(text), False)[1]
+    w.delete_output_folder()
+    assert folder.is_dir() and "deleted for good" in asked[0]
+    assert "AMPM Viewer has used it: its DataStore goes too" in asked[0]
+    w.ask = lambda *a: True
+    w.delete_output_folder()
+    assert not folder.exists() and "Deleted" in w.statusBar().currentMessage()
+    assert w.build_for(key(w, "JR348")).status == "Not set up"
+
+    w.select(key(w, "JR331"))                  # exporting
+    exporting = w.current().output_dir
+    with mock.patch("datahub_setup.chrome.tell") as told:
+        w.delete_output_folder()
+    assert told.called and "exporting" in told.call_args[0][2] and exporting.is_dir()
+
+
+def test_copy_quantam_files_from_a_folder_sharing_the_jobref(win, roots):
+    """A build sharing its JobRef with a folder of the same .mtt that has
+    the QuantAM files it lacks: Copy QuantAM files in the Repeated JobRef
+    note adds them as dropped files are (checked, renamed for its folder).
+    Not offered for a different .mtt."""
+    from datetime import datetime, timedelta, timezone
+
+    inp, out = roots
+    start = datetime.now(timezone.utc) - timedelta(hours=1)
+    d = tree.dat_folder(inp, "1QJ059", start, "JR348_FELD_RS_Bars.mtt", 40, 40)    # a reprint
+    o = tree.out_folder(out, d, "JR348_Reprint")
+    other = tree.dat_folder(inp, "1QJ059", start - timedelta(hours=2), "JR331_Other.mtt", 40, 40)
+    o2 = tree.out_folder(out, other, "JR331_Different")
+    w = win
+    w.rescan()
+    w.select(next(b.key for b in w.model.builds if b.output_dir == o))
+    btn = w.panel.findChild(QPushButton, "CopyQuantAM")
+    assert btn is not None and "JR348_20" in btn.toolTip() and "JR348_parts.csv" in btn.toolTip()
+    btn.click()
+    names = sorted(f.name for f in o.iterdir() if f.suffix in (".csv", ".stl"))
+    prefix = o.name.rsplit("_", 1)[0]                       # JR348_<date>
+    assert names == [f"{prefix}_fullplate.stl", f"{prefix}_parts.csv"]
+    assert w.panel.findChild(QPushButton, "CopyQuantAM") is None, "nothing left to copy"
+
+    w.select(next(b.key for b in w.model.builds if b.output_dir == o2))
+    assert any(x.startswith("Repeated JobRef") for x in w.current().badges)
+    assert w.panel.findChild(QPushButton, "CopyQuantAM") is None, "JR331's folder is another .mtt's"
+
+
+def test_first_scan_fills_the_list_as_it_reads(qapp, roots):
+    """The first scan adds each build to the list as soon as it's read,
+    newest first, the status bar counting them in; when it's done the rows
+    are updated in place (no reset: the selection and scroll stay), and so
+    are later scans'."""
+    from datahub_setup.window import MainWindow
+
+    inp, out = roots
+    w = MainWindow(sm.Settings(input_root=str(inp), output_root=str(out)), threaded=False, auto=False)
+    seen, counts = [], []
+    real = w._streamed
+
+    selected = []
+
+    def spy(item):
+        real(item)
+        seen.append(item[0].info.start)
+        counts.append(w.counts.text())
+        selected.append(w.selected_key)
+
+    w._streamed = spy
+    resets = []
+    w.model.modelReset.connect(lambda: resets.append(1))
+    w.rescan()
+    try:
+        assert len(seen) == 9 and seen == sorted(seen, reverse=True), "newest first"
+        assert counts[0] == "Reading builds: 1 of 9" and counts[-1] == "Reading builds: 9 of 9"
+        assert resets == [] and len(w.model.builds) == 9 and w.counts.text().startswith("9 builds")
+        assert w.current() is not None and selected[0] == w.current().key, \
+            "the first build is selected as soon as it comes"
+        n = len(seen)
+        w.rescan()
+        assert len(seen) == n, "later scans don't stream"
+        assert resets == [], "the same builds: updated in place"
+    finally:
+        w.close()

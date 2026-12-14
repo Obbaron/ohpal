@@ -1,15 +1,16 @@
 """``ohpal.ampm`` loads its submodules when first used, not on import.
 
-OHPAL DataHUB Setup uses ``ohpal.ampm.datahub`` alone (and, for its parts
-CSV check, ``parts``, ``setup_build`` and ``ohpal.core``); its build leaves
-out SciPy, scikit-learn, trimesh and Shapely, so none of them may load on
-that path. Run in a fresh interpreter: the test session has loaded them all.
+OHPAL DataHUB Setup uses ``ohpal.ampm.datahub`` alone (and ``setup_build``
+for its file checks); its build leaves out numpy, polars, SciPy,
+scikit-learn, trimesh and Shapely, so none of them may load on that path,
+not even for the parts CSV check (standard library only since 2026-12-14).
+Run in a fresh interpreter: the test session has loaded them all.
 """
 import subprocess
 import sys
 import textwrap
 
-HEAVY = ("scipy", "sklearn", "trimesh", "shapely", "rtree", "networkx")
+HEAVY = ("numpy", "polars", "scipy", "sklearn", "trimesh", "shapely", "rtree", "networkx")
 
 
 def _run(code: str) -> str:
@@ -18,19 +19,25 @@ def _run(code: str) -> str:
     return out.stdout.strip()
 
 
-def test_datahub_path_loads_no_pipeline():
+def test_datahub_path_loads_no_pipeline(tmp_path):
+    """A whole scan, parts CSV checks and all (DataHUB Setup's test tree)."""
+    from pathlib import Path
+
+    tests = Path(__file__).resolve().parents[3] / "apps" / "datahub_setup" / "tests"
     loaded = _run(f"""
         import sys
-        import ohpal.ampm.datahub
-        from ohpal.ampm.parts import QuantAMParts
-        from ohpal.ampm.setup_build import _is_quantam_csv
-        from ohpal.core.build import BuildParts
+        sys.path.insert(0, {str(tests)!r})
+        import tree
+        import ohpal.ampm.datahub as dh
+        inp, out = tree.make(__import__("pathlib").Path({str(tmp_path)!r}))
+        builds = dh.scan(inp, out)
+        assert any(b.csv_check is not None for b in builds)
         heavy = {HEAVY!r}
         print(sorted(m for m in sys.modules if m.split(".")[0] in heavy))
-        print(sorted(m for m in sys.modules if m.startswith("ohpal.ampm.")))
+        print(sorted(m for m in sys.modules if m.startswith("ohpal.")))
     """).splitlines()
     assert loaded[0] == "[]", f"loaded with ohpal.ampm.datahub: {loaded[0]}"
-    assert loaded[1] == "['ohpal.ampm.datahub', 'ohpal.ampm.parts', 'ohpal.ampm.setup_build']"
+    assert loaded[1] == "['ohpal.ampm', 'ohpal.ampm.datahub', 'ohpal.ampm.setup_build']"
 
 
 def test_names_still_there():

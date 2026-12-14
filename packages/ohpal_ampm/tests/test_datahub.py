@@ -627,3 +627,41 @@ def test_check_and_use_an_output_folder(tmp_path):
     assert dest.parent == nolog and b.output_dir == nolog and dh.check_output_folder(nolog).has_build_started
     with pytest.raises(ValueError, match="already has a BuildStarted file"):
         dh.use_output_folder(b, nolog)
+
+
+def test_output_folder_contents_and_delete(tmp_path):
+    """What deleting an output folder takes with it; deleting it, read-only
+    files too."""
+    import stat
+
+    d = dat_build(tmp_path / "in")
+    o = output(tmp_path / "out", d)
+    packets(o, range(1, 4))
+    (o / "config.toml").write_text("x")
+    (o / "[3] Export Packets" / ".cache").mkdir()
+    (o / "JR331_20260612_parts.csv").write_text("x")
+    ro = o / "locked.txt"
+    ro.write_text("x")
+    ro.chmod(stat.S_IREAD)
+    c = dh.output_folder_contents(o)
+    assert c.packets == 3 and c.files == 7 and c.size > 0
+    assert c.viewer == ("its setup (config.toml)", "its DataStore")
+    assert c.quantam == ("JR331_20260612_parts.csv",)
+    assert dh.delete_output_folder(o) == [] and not o.exists()
+
+
+def test_datahub_log_named_with_a_space(tmp_path):
+    """DataHUB on the AMPM PC names its log ``BuildTokens 20260602-141402.log``
+    (a space, not ``_``: JR327). It's found all the same: the export with no
+    BuildStarted file is tied to its build by the log's From line, and the
+    finish time read from it. With both spellings, the newer stamp wins."""
+    d = dat_build(tmp_path / "in", "1QHY97/JR327_AhmadiB20260522.mtt_23_05_2026-00_38_43",
+                  printed=10, mtt="JR327_AhmadiB20260522.mtt")
+    o = bare_output(tmp_path / "out", "JR327_02062026", source=str(d))
+    (o / "BuildTokens_20260629-104646.log").rename(o / "BuildTokens 20260629-104646.log")
+    assert dh.export_source(o) == str(d)
+    b = one(tmp_path / "in", tmp_path / "out", now=NOW)
+    assert b.output_dir == o and b.no_build_started and b.status == "Exported"
+    assert b.export.finished_at is not None
+    (o / "BuildTokens_20260101-000000.log").write_text("1\tt\tid\tFrom <D:\\elsewhere>\n")
+    assert dh.export_source(o) == str(d), "by the stamp, not the name: the spaced one is newer"

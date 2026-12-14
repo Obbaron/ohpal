@@ -4,6 +4,8 @@ DataHUB Generator and the viewer)."""
 from __future__ import annotations
 
 import copy
+import html
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -50,7 +52,6 @@ from PyQt6.QtWidgets import (
 from . import chrome, launch, theme, uistate
 from . import settings as settings_mod
 from .model import (
-    COLS,
     CSV,
     DATASTORE,
     DEFAULT_SORT,
@@ -78,19 +79,26 @@ class _Signals(QObject):
     done = pyqtSignal(object)
     failed = pyqtSignal(str)
     progress = pyqtSignal(int, int)
+    item = pyqtSignal(object)           # one result of several, as it comes
 
 
 class Job(QRunnable):
-    """``fn(progress)`` on the thread pool; its result through ``signals.done``."""
+    """``fn(progress)`` on the thread pool (``fn(progress, item)`` with
+    ``items``); its result through ``signals.done``, each item through
+    ``signals.item`` as it comes."""
 
-    def __init__(self, fn) -> None:
+    def __init__(self, fn, items: bool = False) -> None:
         super().__init__()
         self.fn = fn
+        self.items = items
         self.signals = _Signals()
 
     def run(self) -> None:
         try:
-            result = self.fn(self.signals.progress.emit)
+            if self.items:
+                result = self.fn(self.signals.progress.emit, self.signals.item.emit)
+            else:
+                result = self.fn(self.signals.progress.emit)
         except Exception as exc:  # noqa: BLE001 - shown, not raised on the pool
             self.signals.failed.emit(str(exc))
         else:
@@ -156,7 +164,8 @@ class NameFill(QObject):
     the splitter is resized, as a stretching column would, while it stays an
     ordinary column the user can drag. It fills the spare width when the
     table first appears; after that, a width the user drags it to is kept and
-    only grows or shrinks with the table."""
+    only grows or shrinks with the table. Shrinking takes any empty space
+    after the last column first, then the column (2026-12-14)."""
 
     MIN = 80
 
@@ -177,10 +186,26 @@ class NameFill(QObject):
                     return False
                 others = sum(head.sectionSize(c) for c in range(head.count()) if c != self._column)
                 width = new - others
+            elif new < old:
+                empty = max(0, old - head.length())     # past the last column
+                width = head.sectionSize(self._column) - max(0, (old - new) - empty)
             else:
                 width = head.sectionSize(self._column) + new - old
             head.resizeSection(self._column, max(self.MIN, width))
         return False
+
+
+def ago_text(seconds: float) -> str:
+    """How long ago, for the title bar: nothing within the minute, then
+    "2m ago", "3h ago", "2d ago"."""
+    m = int(seconds // 60)
+    if m < 1:
+        return ""
+    if m < 60:
+        return f"{m}m ago"
+    if m < 24 * 60:
+        return f"{m // 60}h ago"
+    return f"{m // (24 * 60)}d ago"
 
 
 class MainWindow(QMainWindow):
@@ -193,6 +218,7 @@ class MainWindow(QMainWindow):
         self._jobs: set[Job] = set()
         self._scanning = False
         self._rescan_again = False
+        self._manual = False             # a Refresh click's scan is under way
         self.selected_key = None
         self._saved_machine = ""          # the machine filter from last time
         self._panel_user = False         # the panel's width was dragged: keep it
@@ -217,9 +243,12 @@ class MainWindow(QMainWindow):
         self.start_maximized = False
         self.full = QTimer(self, interval=FULL_SCAN_MS, timeout=self.rescan)
         self.quick = QTimer(self, interval=QUICK_MS, timeout=self.refresh_active)
+        self.checked_at: float | None = None      # time.monotonic() of the last full scan
+        self.ago = QTimer(self, interval=15_000, timeout=self._show_checked)
         if auto:
             self.full.start()
             self.quick.start()
+            self.ago.start()
             QTimer.singleShot(0, self.rescan)
 
     # -- layout ----------------------------------------------------------------
@@ -259,16 +288,20 @@ class MainWindow(QMainWindow):
             lambda t: self.proxy.set_filter(machine="" if t == "All machines" else t))
         h.addWidget(self.machine)
         h.addStretch(1)
+        # How long ago the folders were checked ("2m ago"; nothing within the
+        # minute), the time itself in its tooltip.
         self.checked = _muted("", wrap=False)
         h.addWidget(self.checked)
-        for key, icon, tip, slot in (("Refresh", "renew", "Refresh: check the folders now", self.rescan),
-                                     ("Settings", "settings", "Settings", self.open_settings)):
-            btn = QToolButton()
+        self.refresh_btn = chrome.SpinButton("renew", theme.C["text"])
+        for key, btn, icon, tip, slot in (
+                ("Refresh", self.refresh_btn, "renew", "Refresh: check the folders now", self.refresh_now),
+                ("Settings", QToolButton(), "settings", "Settings", self.open_settings)):
             btn.setObjectName(key)
             btn.setToolTip(tip)
             btn.setAutoRaise(True)
-            btn.setIcon(theme.icon(icon, theme.C["text"], 18))
-            btn.setIconSize(QSize(18, 18))
+            if btn is not self.refresh_btn:
+                btn.setIcon(theme.icon(icon, theme.C["text"], 18))
+                btn.setIconSize(QSize(18, 18))
             btn.clicked.connect(slot)
             h.addWidget(btn)
         h.addSpacing(6)
@@ -312,6 +345,9 @@ class MainWindow(QMainWindow):
         self.panel.set_up.connect(self.set_up_build)
         self.panel.rename.connect(self.rename_build)
         self.panel.generator.connect(self.open_generator)
+        self.panel.delete_output.connect(self.delete_output_folder)
+        self.panel.quantam_from = self.quantam_from
+        self.panel.copy_quantam.connect(self.copy_shared_quantam)
         self.panel.viewer.connect(self.open_viewer)
         self.panel.open_path.connect(self.open_path)
         self.panel.copied.connect(lambda what: self.statusBar().showMessage(f"Copied the {what}'s path.", 5000))
@@ -359,17 +395,20 @@ class MainWindow(QMainWindow):
                               else self.machine.currentText())
 
     # -- scanning --------------------------------------------------------------
-    def _run(self, fn, on_done, on_progress=None, on_failed=None) -> None:
+    def _run(self, fn, on_done, on_progress=None, on_failed=None, on_item=None) -> None:
         if not self.threaded:
             try:
-                result = fn(on_progress or (lambda *_: None))
+                progress = on_progress or (lambda *_: None)
+                result = fn(progress, on_item) if on_item is not None else fn(progress)
             except Exception as exc:  # noqa: BLE001
                 (on_failed or self._failed)(str(exc))
             else:
                 on_done(result)
             return
-        job = Job(fn)
+        job = Job(fn, items=on_item is not None)
         self._jobs.add(job)
+        if on_item is not None:
+            job.signals.item.connect(on_item)
         job.signals.done.connect(on_done)
         job.signals.failed.connect(on_failed or self._failed)
         if on_progress is not None:
@@ -380,7 +419,26 @@ class MainWindow(QMainWindow):
 
     def _failed(self, message: str) -> None:
         self._scanning = False
+        self._manual = False
+        self.refresh_btn.stop()
+        self._show_checked()
         self.statusBar().showMessage(f"Couldn't read the folders: {message}", 15000)
+
+    def refresh_now(self) -> None:
+        """The Refresh button: a full scan now, its icon turning until it's
+        done ("Checking..." instead with Windows' animations off)."""
+        self._manual = True
+        self.refresh_btn.spin()
+        if not theme.animations_on():
+            self.checked.setText("Checking...")
+        self.full.start()          # (the next automatic one a full interval from now)
+        self.rescan()
+
+    def _show_checked(self, now: float | None = None) -> None:
+        if self.checked_at is None:
+            self.checked.setText("")
+            return
+        self.checked.setText(ago_text((now if now is not None else time.monotonic()) - self.checked_at))
 
     def rescan(self) -> None:
         """Every build under both roots (in the background)."""
@@ -389,24 +447,43 @@ class MainWindow(QMainWindow):
             return
         self._scanning = True
         s = self.settings
+        # The first scan fills the list as it reads each build (newest first),
+        # instead of all at once at the end; later ones update it when done.
+        stream = not self.model.builds
 
-        def work(_progress):
+        def work(_progress, item=None):
             free = dh.free_space(s.output_root)
+            on_build = (lambda b, n, total: item((copy.copy(b), n, total))) if item else None
             builds = dh.scan(s.input_root, s.output_root, stall_minutes=s.stall_minutes,
-                             naming=s.naming())
-            for b in builds:
-                if b.status == "Stalled":
-                    dh.refresh(b, stall_minutes=s.stall_minutes, free_bytes=free)
+                             naming=s.naming(), on_build=on_build)
+            builds = [dh.refresh(copy.copy(b), stall_minutes=s.stall_minutes, free_bytes=free)
+                      if b.status == "Stalled" else b for b in builds]
             return builds, free
 
-        self._run(work, self._scanned)
+        self._run(work, self._scanned, on_item=self._streamed if stream else None)
+
+    def _streamed(self, item) -> None:
+        """A build the first scan has just read: its row, straight away."""
+        b, n, total = item
+        self.model.add(b)
+        if len(self.model.builds) == 1:
+            self._fill_machines()
+        # The build selected last time when it comes; with none, the first.
+        if b.key == self.selected_key or (self.selected_key is None and n == 1):
+            self._after_change()
+        self.counts.setText(f"Reading builds: {n} of {total}")
 
     def _scanned(self, result) -> None:
         builds, free = result
         self._scanning = False
         self.free = free
         self._apply(builds)
-        self.checked.setText("Checked " + datetime.now().astimezone().strftime("%H:%M"))
+        self.checked_at = time.monotonic()
+        self.checked.setToolTip("Checked " + datetime.now().astimezone().strftime("%H:%M"))
+        self._show_checked()
+        if self._manual and not self._rescan_again:
+            self._manual = False
+            self.refresh_btn.stop()
         if self._rescan_again:
             self._rescan_again = False
             self.rescan()
@@ -529,6 +606,27 @@ class MainWindow(QMainWindow):
         return dh.jobref_folders(self.settings.output_root, [b.output_dir for b in self.model.builds],
                                  self.settings.naming()).get(jobref, [])
 
+    def quantam_from(self, b: dh.Build):
+        """Another output folder with ``b``'s JobRef and ``.mtt`` that has
+        the QuantAM files ``b`` lacks: (folder, files), or None."""
+        if not b.set_up or not b.jobref:
+            return None
+        known = {o.name: o for o in (x.output_dir for x in self.model.builds) if o is not None}
+        root = Path(self.settings.output_root)
+        folders = [known.get(n, root / n) for n in self.jobref_users(b.jobref) if n != b.output_dir.name]
+        return dh.shared_quantam_files(b, folders)
+
+    def copy_shared_quantam(self) -> None:
+        """Copy QuantAM files (the Repeated JobRef note): another folder's,
+        added as dropped files are (checked, renamed for this folder)."""
+        b = self.current()
+        shared = self.quantam_from(b) if b is not None else None
+        if shared is None:
+            return
+        folder, files = shared
+        self.add_files(b, [str(f) for f in files])
+        self.statusBar().showMessage(f"QuantAM files from {folder.name}", 8000)
+
     def inspect_output_folder(self, name: str) -> dh.FolderCheck | None:
         """What's in an output folder using a JobRef being set up; None for
         one that's already a build's (a plain repeat)."""
@@ -629,6 +727,43 @@ class MainWindow(QMainWindow):
         self.panel.confirm(b.key, "BuildStarted file copied")
         self._rerun(b)
         self.statusBar().showMessage(f"Copied {dest.name} into {b.output_dir.name}.", 8000)
+
+    def delete_output_folder(self) -> None:
+        """Delete output folder... (the Output Folder's right-click menu):
+        after saying what goes with it (AMPM Viewer's DataStore and setup
+        above all), deletes it, permanently. Not while DataHUB is exporting."""
+        b = self.current()
+        if b is None or b.output_dir is None:
+            return
+        folder = b.output_dir
+        if b.status == "Exporting":
+            chrome.tell(self, "Delete output folder", "DataHUB is exporting into it. Stop the export first.")
+            return
+        c = dh.output_folder_contents(folder)
+        size = dh.format_size(c.size) if c.size else "empty"
+        parts = [(f"<b>{html.escape(folder.name)}</b> and everything in it are deleted for good"
+                  f" (not to the Recycle Bin): {c.files} files, {size}.")]
+        if c.viewer:
+            what = c.viewer[0] if len(c.viewer) == 1 else ", ".join(c.viewer[:-1]) + " and " + c.viewer[-1]
+            verb = "goes" if len(c.viewer) == 1 else "go"
+            parts.append(f"<span style='color:{theme.C['warn']}'>⚠&nbsp; AMPM Viewer has used it:"
+                         f" {html.escape(what)} {verb} too.</span>")
+        if c.quantam:
+            parts.append("The QuantAM files go too: " + html.escape(", ".join(c.quantam)) + ".")
+        if not self.ask("Delete output folder?", "<br><br>".join(parts), "Delete"):
+            return
+        self.statusBar().showMessage(f"Deleting {folder.name}…")
+
+        def done(failed) -> None:
+            if failed:
+                chrome.tell(self, "Delete output folder",
+                            f"{len(failed)} files in {folder.name} couldn't be deleted"
+                            " (open in another program?).")
+            else:
+                self.statusBar().showMessage(f"Deleted {folder.name}", 8000)
+            self.rescan()
+
+        self._run(lambda _p: dh.delete_output_folder(folder), done)
 
     def use_output_folder(self, name: str) -> None:
         """Use this folder: make an export with no BuildStarted file (one the
@@ -893,25 +1028,18 @@ class MainWindow(QMainWindow):
 
     # -- remembered UI -------------------------------------------------------------
     def _restore_list_state(self) -> None:
-        """The list as you left it: column widths, sort, machine filter and
-        the selected build (see uistate)."""
+        """The list as you left it: column widths, machine filter and the
+        selected build (see uistate). Not the sort: it always opens in the
+        default order (newest first; 2026-12-14)."""
         s = uistate.store()
         head = self.table.horizontalHeader()
         saved = uistate.get_bytes(s, "list/header")
         if saved is not None and head.restoreState(saved):
             self._name_fill.fill_on_show = False
-        chain = []
-        for item in uistate.get_json(s, "list/sorted", []) or []:   # (list/sort, list/order before)
-            try:
-                col, order = int(item[0]), Qt.SortOrder(int(item[1]))
-            except (TypeError, ValueError, IndexError):
-                continue
-            if 0 <= col < len(COLS) and col not in [c for c, _ in chain]:
-                chain.append((col, order))
-        if chain:
-            self.proxy.chain = chain[:5]
-        head.setSortIndicator(*self.proxy.chain[0])
-        self.proxy.sort(*self.proxy.chain[0])
+        # (restoring the header brought back its sort indicator, which sorted)
+        head.setSortIndicator(*DEFAULT_SORT[0])
+        self.proxy.chain = list(DEFAULT_SORT)
+        self.proxy.sort(*DEFAULT_SORT[0])
         self._saved_machine = str(s.value("list/machine", "") or "")
         key = uistate.get_json(s, "list/selected")
         if isinstance(key, list) and len(key) == 2:
@@ -924,9 +1052,8 @@ class MainWindow(QMainWindow):
         s.setValue("window/size", self.normalGeometry().size()
                    if self.isMaximized() or self.isFullScreen() else self.size())
         s.setValue("list/header", self.table.horizontalHeader().saveState())
-        uistate.set_json(s, "list/sorted", [[c, o.value] for c, o in self.proxy.chain])
-        s.remove("list/sort")
-        s.remove("list/order")   # (0.3.0's status-first default: dropped, 2026-12-14)
+        for old in ("list/sort", "list/order", "list/sorted"):    # (the sort isn't kept now)
+            s.remove(old)
         s.setValue("list/machine", self.machine.currentText())
         uistate.set_json(s, "list/selected", list(self.selected_key) if self.selected_key else None)
         s.setValue("panel/width", self.split.sizes()[1] if self._panel_user else "")

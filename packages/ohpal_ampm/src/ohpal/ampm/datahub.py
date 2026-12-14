@@ -25,10 +25,15 @@ its own JR is only the suggestion. The pieces:
 """
 from __future__ import annotations
 
+import csv
+import io
 import json
+import math
 import os
 import re
 import shutil
+import stat
+import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from itertools import pairwise
@@ -47,7 +52,15 @@ _DAT_RE = re.compile(r"^AMPM_(\d+)_L(\d+)_.*\.dat$", re.IGNORECASE)
 _DATA_DATE_RE = re.compile(r"_(\d{2})_(\d{2})_(\d{4})-\d{2}_\d{2}_\d{2}$")
 _DAT_STAMP_RE = re.compile(r"_(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})\.dat$", re.IGNORECASE)
 _PACKET_RE = re.compile(r"^Packet data for layer (\d+), laser (\d+)\.txt$", re.IGNORECASE)
-_TOKENS_LOG_RE = re.compile(r"^BuildTokens_\d{8}-\d{6}\.log$", re.IGNORECASE)
+# DataHUB's timestamped log: ``BuildTokens_20260629-104646.log``, or with a space
+# (``BuildTokens 20260602-141402.log``, the AMPM PC's JR327; 2026-12-14).
+_TOKENS_LOG_RE = re.compile(r"^BuildTokens[ _](\d{8}-\d{6})\.log$", re.IGNORECASE)
+
+
+def _log_stamp(name: str) -> str:
+    """A timestamped log's ``yyyymmdd-hhmmss`` (compares newest last)."""
+    m = _TOKENS_LOG_RE.match(name)
+    return m.group(1) if m else ""
 _STATUS_LINE_RE = re.compile(r"Layer:\s*(\d+)\s*\[\s*(Processed|\*+\s*SKIPPED\s*\*+)\s*\]\s*(\S+)")
 _JOB_RE = re.compile(r"JR\d+", re.IGNORECASE)
 _DATE_TOKEN_RE = re.compile(r"(?<!\d)(\d{8})(?!\d)")
@@ -407,7 +420,8 @@ def export_source(folder: Path) -> str:
         try:
             with os.scandir(d) as it:
                 for e in it:
-                    if _TOKENS_LOG_RE.match(e.name) and (newest is None or e.name > newest.name):
+                    if _TOKENS_LOG_RE.match(e.name) and (newest is None
+                                                         or _log_stamp(e.name) > _log_stamp(newest.name)):
                         newest = Path(e.path)
         except OSError:
             continue
@@ -562,7 +576,7 @@ def read_export(folder: Path) -> ExportState:
             elif name == STATUS_LOG:
                 status_log = Path(e.path)
             elif _TOKENS_LOG_RE.match(name):
-                if tokens_log is None or name > tokens_log.name:
+                if tokens_log is None or _log_stamp(name) > _log_stamp(tokens_log.name):
                     tokens_log = Path(e.path)
             elif d == folder and name.lower().endswith(".csv") and st.parts_csv is None:
                 if _is_quantam_csv(Path(e.path)):
@@ -759,11 +773,16 @@ class Build:
 
 def scan(input_root: str | Path, output_root: str | Path, *, stall_minutes: float = 10,
          now: datetime | None = None, check_csv: bool = True,
-         naming: Naming = NAMING) -> list[Build]:
+         naming: Naming = NAMING, on_build=None) -> list[Build]:
     """Every build in the input root (a ``.DAT`` folder with its BuildStarted
     file), with its output folder if it has one, newest first. Output folders
     whose build data folder is gone aren't listed (2026-12-14: the app is for
-    getting builds from the input root to the output root)."""
+    getting builds from the input root to the output root).
+
+    ``on_build(build, n, total)``, if given, has each build as soon as it's
+    read (newest first: the folders are found first, then each build's files
+    are read, the slow part), so a list can fill in as it goes; the build
+    isn't touched again here."""
     now = now or datetime.now(timezone.utc)
     builds: dict[tuple[str, str], Build] = {}
     seen_in: dict[tuple[str, str], int] = {}
@@ -798,7 +817,8 @@ def scan(input_root: str | Path, output_root: str | Path, *, stall_minutes: floa
             b.output_dir, b.no_build_started = folder, True
     users = jobref_folders(output_root, [b.output_dir for b in builds.values()], naming)
     out = []
-    for key, b in builds.items():
+    order = sorted(builds.items(), key=lambda kv: kv[1].info.start, reverse=True)
+    for n, (key, b) in enumerate(order, 1):
         if seen_in.get(key, 0) > 1:
             b.badges.append(f"The same build is in {seen_in[key]} build data folders")
         if seen_out.get(key, 0) > 1:
@@ -809,7 +829,8 @@ def scan(input_root: str | Path, output_root: str | Path, *, stall_minutes: floa
         if repeat:
             b.badges.append(repeat)
         out.append(b)
-    out.sort(key=lambda b: b.info.start, reverse=True)
+        if on_build is not None:
+            on_build(b, n, len(order))
     return out
 
 
@@ -1079,53 +1100,95 @@ def check_parts_csv(csv_path: str | Path, info: BuildInfo) -> CsvCheck:
     return result
 
 
-def _check_parts_csv(csv_path: Path, info: BuildInfo) -> CsvCheck:
-    import numpy as np
-    from ohpal.ampm.parts import QuantAMParts
-    from ohpal.core.build import BuildParts
+def _parent_parts(csv_path: Path) -> tuple[list[tuple[float, float]], float | None]:
+    """The "Parent Parts" section of a QuantAM parts CSV: each part's X and Y
+    position, and the first part's layer thickness (None without the column).
+    The standard library only (as ``ohpal.ampm.parts`` reads it, without
+    polars: DataHUB Setup doesn't load numpy or polars; 2026-12-14).
+    ``ValueError`` if the section or its columns aren't there."""
+    rows = list(csv.reader(io.StringIO(csv_path.read_text(encoding="utf-8-sig"))))
+    for i, row in enumerate(rows):
+        if len(row) >= 3 and row[0] == "#" and row[1].startswith("Tab - ") and row[2] == "Parent Parts":
+            break
+    else:
+        raise ValueError("no 'Parent Parts' section")
+    if i + 1 >= len(rows) or not rows[i + 1] or rows[i + 1][0] != "#":
+        raise ValueError("the 'Parent Parts' section has no header row")
+    headers = [h for h in rows[i + 1][1:] if h != ""]
+    missing = [c for c in ("X Position", "Y Position") if c not in headers]
+    if missing:
+        raise ValueError(f"'Parent Parts' section missing columns {missing}")
+    xi, yi = headers.index("X Position"), headers.index("Y Position")
+    ti = headers.index("Layer Thickness") if "Layer Thickness" in headers else None
+    xy: list[tuple[float, float]] = []
+    thick = None
+    for r in rows[i + 3:]:                       # (after the header and the ID. code row)
+        if not r or all(c == "" for c in r):
+            break
+        body = r[1:] if r[0] == "" else r
+        body = body + [""] * (len(headers) - len(body))
+        xy.append((float(body[xi]), float(body[yi])))
+        if ti is not None and thick is None and body[ti] != "":
+            thick = float(body[ti])
+    return xy, thick
 
+
+def _part_boxes(dhxml: Path) -> list[tuple[float, float, float, float]]:
+    """Each part's XY box (x_min, y_min, x_max, y_max) from a BuildStarted
+    file's ``version1/build/parts`` (as ``ohpal.core.build`` reads them)."""
+    raw = json.loads(dhxml.read_text(encoding="utf-8-sig"))
+    parts = raw["version1"]["build"]["parts"]
+    if not isinstance(parts, list) or not parts:
+        raise ValueError("no parts listed")
+    boxes = []
+    for entry in parts:
+        value = entry["boundingBox"]
+        fields = value.split(",") if isinstance(value, str) else list(value)
+        if len(fields) != 6:
+            raise ValueError(f"expected 6 numbers in a bounding box, got {value!r}")
+        x0, y0, _z0, x1, y1, _z1 = (float(v) for v in fields)
+        boxes.append((min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)))
+    return boxes
+
+
+def _check_parts_csv(csv_path: Path, info: BuildInfo) -> CsvCheck:
     try:
-        q = QuantAMParts.from_path(csv_path).parent_parts()
-        boxes = BuildParts.from_dhxml(info.path).parts_table()
+        xy, thick = _parent_parts(csv_path)
+        boxes = _part_boxes(info.path)
     except Exception as exc:  # noqa: BLE001 - any unreadable file: a mismatch
         return CsvCheck(0, info.parts, 0, (f"can't be read ({exc})",))
-    xy = q.select("x_center", "y_center").to_numpy().astype(float)
-    b = boxes.select("x_min", "y_min", "x_max", "y_max").to_numpy().astype(float)
-    centres = boxes.select("x_center", "y_center").to_numpy().astype(float)
-    inside = ((xy[:, None, 0] >= b[None, :, 0]) & (xy[:, None, 0] <= b[None, :, 2])
-              & (xy[:, None, 1] >= b[None, :, 1]) & (xy[:, None, 1] <= b[None, :, 3]))
-    per_part = inside.sum(axis=1)
-    per_box = inside.sum(axis=0)
+    inside = [[x0 <= x <= x1 and y0 <= y <= y1 for (x0, y0, x1, y1) in boxes] for (x, y) in xy]
+    per_part = [sum(row) for row in inside]
+    per_box = [sum(row[j] for row in inside) for j in range(len(boxes))]
     passed, far = 0, 0
-    for i in range(len(xy)):
+    for i, (x, y) in enumerate(xy):
         if per_part[i] != 1:
             continue
-        j = int(np.argmax(inside[i]))
+        j = inside[i].index(True)
         if per_box[j] != 1:
             continue
-        if np.hypot(*(xy[i] - centres[j])) > PART_TOLERANCE_MM:
+        x0, y0, x1, y1 = boxes[j]
+        if math.hypot(x - (x0 + x1) / 2, y - (y0 + y1) / 2) > PART_TOLERANCE_MM:
             far += 1
             continue
         passed += 1
     problems = []
-    if len(xy) != len(b):
-        problems.append(f"{len(xy)} parts in the CSV, {len(b)} in the build")
-    outside = int((per_part == 0).sum())
+    if len(xy) != len(boxes):
+        problems.append(f"{len(xy)} parts in the CSV, {len(boxes)} in the build")
+    outside = per_part.count(0)
     if outside:
         problems.append(_n(outside, "part") + " outside every part box")
     if far:
         problems.append(_n(far, "part") + f" more than {PART_TOLERANCE_MM:g} mm from their box")
-    empty = int((per_box == 0).sum())
+    empty = per_box.count(0)
     if empty:
         problems.append(_n(empty, "part box", "part boxes") + " with no part")
-    crowded = int((per_box > 1).sum())
+    crowded = sum(1 for n in per_box if n > 1)
     if crowded:
         problems.append(_n(crowded, "part box", "part boxes") + " with more than one part")
-    if "Layer Thickness" in q.columns and q.height:
-        thick = float(q["Layer Thickness"][0])
-        if info.layer_heights_um and abs(thick - info.spacing_mm) > 1e-6:
-            problems.append(f"layer thickness {thick:g} mm, build {info.spacing_mm:g} mm")
-    return CsvCheck(passed, len(b), len(xy), tuple(problems))
+    if thick is not None and xy and info.layer_heights_um and abs(thick - info.spacing_mm) > 1e-6:
+        problems.append(f"layer thickness {thick:g} mm, build {info.spacing_mm:g} mm")
+    return CsvCheck(passed, len(boxes), len(xy), tuple(problems))
 
 
 def _n(n: int, one: str, many: str | None = None) -> str:
@@ -1165,6 +1228,57 @@ def classify_file(path: str | Path) -> tuple[str | None, str]:
             return None, f"{path.name} isn't a readable STL"
         return ("supports" if _stl_is_support(path) else "stl"), ""
     return None, f"{path.name} isn't a parts CSV or an STL"
+
+
+def folder_mtt(folder: Path) -> str:
+    """The ``.mtt`` name in an output folder's BuildStarted file ("" if it
+    has none or it can't be read)."""
+    try:
+        names = sorted(e.name for e in os.scandir(folder) if e.is_file() and is_build_started(e.name))
+    except OSError:
+        return ""
+    for n in names:
+        try:
+            return read_build_started(folder / n).mtt
+        except ValueError:
+            continue
+    return ""
+
+
+def shared_quantam_files(b: Build, folders) -> tuple[Path, list[Path]] | None:
+    """QuantAM files ``b`` lacks that another output folder has, when that
+    folder's build was printed from the same ``.mtt`` (a reprint, or a
+    stacked build sharing its JobRef: QuantAM's files are the same). The
+    first such folder and its parts CSV and/or STL (the parts STL rather than
+    the supports one), or None. They're added as dropped files are (checked
+    against ``b``, renamed for its folder)."""
+    e = b.export
+    need = {k for k, have in (("csv", e is not None and e.parts_csv is not None),
+                              ("stl", e is not None and e.stl is not None)) if not have}
+    if not need or not b.info.mtt:
+        return None
+    for folder in folders:
+        folder = Path(folder)
+        if folder == b.output_dir or folder_mtt(folder).lower() != b.info.mtt.lower():
+            continue
+        found: dict[str, Path] = {}
+        try:
+            files = sorted(Path(x.path) for x in os.scandir(folder) if x.is_file())
+        except OSError:
+            continue
+        for f in files:
+            if f.suffix.lower() not in (".csv", ".stl"):
+                continue
+            kind, _why = classify_file(f)
+            if kind == "csv" and "csv" in need:
+                found.setdefault("csv", f)
+            elif kind == "stl" and "stl" in need:
+                found["stl"] = f
+            elif kind == "supports" and "stl" in need:
+                found.setdefault("stl", f)
+        if found:
+            return folder, [found[k] for k in ("csv", "stl") if k in found]
+    return None
 
 
 QUANTAM_SUFFIXES = {"csv": "_parts.csv", "stl": "_fullplate.stl", "supports": "_fullplate_s.stl"}
@@ -1249,6 +1363,64 @@ def folder_in_use(folder: Path) -> str:
     if _wrote_here(folder, files, dirs):
         return "DataHUB has exported into it"
     return ""
+
+
+@dataclass(frozen=True)
+class FolderContents:
+    """What deleting an output folder would take with it."""
+
+    files: int
+    size: int                     # bytes
+    packets: int
+    viewer: tuple[str, ...]       # what AMPM Viewer left there, in words
+    quantam: tuple[str, ...]      # the QuantAM files' names
+
+
+def output_folder_contents(folder: Path) -> FolderContents:
+    """Count what's in an output folder (everything in it, all the way down),
+    and name what AMPM Viewer and QuantAM put there."""
+    files = size = packets = 0
+    viewer: list[str] = []
+    for here, dirs, names in os.walk(folder, onerror=lambda _e: None):
+        if ".cache" in dirs and "its DataStore" not in viewer:
+            viewer.append("its DataStore")
+        for n in names:
+            files += 1
+            if _PACKET_RE.match(n):
+                packets += 1
+            try:
+                size += os.stat(os.path.join(here, n)).st_size
+            except OSError:
+                pass
+    try:
+        top = {e.name for e in os.scandir(folder) if e.is_file()}
+    except OSError:
+        top = set()
+    if "config.toml" in top:
+        viewer.insert(0, "its setup (config.toml)")
+    if ".ampm-ui.json" in top:
+        viewer.append("its saved view (.ampm-ui.json)")
+    quantam = tuple(sorted(n for n in top if n.lower().endswith((".csv", ".stl"))))
+    return FolderContents(files, size, packets, tuple(viewer), quantam)
+
+
+def delete_output_folder(folder: Path) -> list[str]:
+    """Delete an output folder and everything in it (read-only files too).
+    Returns what couldn't be deleted (empty when it's all gone)."""
+    failed: list[str] = []
+
+    def again(func, path, _exc) -> None:
+        try:
+            os.chmod(path, stat.S_IWRITE)
+            func(path)
+        except OSError:
+            failed.append(path)
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(folder, onexc=again)
+    else:
+        shutil.rmtree(folder, onerror=again)
+    return failed
 
 
 class FolderInUse(Exception):

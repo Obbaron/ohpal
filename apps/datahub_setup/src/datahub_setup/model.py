@@ -61,9 +61,27 @@ class BuildsModel(QAbstractTableModel):
         self.builds: list[Build] = []
 
     def set_builds(self, builds: list[Build]) -> None:
+        """The whole list. The same builds as shown (a rescan, or the end of
+        the first scan's rows coming in one by one): updated in place, so
+        the selection and scroll stay; otherwise reset."""
+        if sorted(b.key for b in builds) == sorted(b.key for b in self.builds):
+            for b in builds:
+                self.replace(b)
+            return
         self.beginResetModel()
         self.builds = list(builds)
         self.endResetModel()
+
+    def add(self, b: Build) -> None:
+        """One build as the first scan reads it: a new row (or its row
+        updated, if it's there)."""
+        if any(x.key == b.key for x in self.builds):
+            self.replace(b)
+            return
+        n = len(self.builds)
+        self.beginInsertRows(QModelIndex(), n, n)
+        self.builds.append(b)
+        self.endInsertRows()
 
     def replace(self, b: Build) -> None:
         """One build re-read (same identity): its row updates in place."""

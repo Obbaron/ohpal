@@ -178,11 +178,13 @@ def breakable(text: str) -> str:
 
 class PathLabel(QLabel):
     """A folder's full path, its name in bold, wrapping where it needs to.
-    Right-click (or Ctrl+C after a click) copies the path itself."""
+    Right-click (or Ctrl+C after a click) copies the path itself; ``actions``
+    (text, callback) add to that menu."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, actions=()) -> None:
         super().__init__()
         self.path = str(path)
+        self.actions_ = list(actions)
         parent, name = self.path[: -len(path.name)], path.name
         self.setText(f"{html.escape(breakable(parent))}<b>{html.escape(breakable(name))}</b>")
         self.setTextFormat(Qt.TextFormat.RichText)
@@ -198,6 +200,10 @@ class PathLabel(QLabel):
     def _menu(self, pos) -> None:
         menu = QMenu(self)
         menu.addAction("Copy path", self.copy)
+        if self.actions_:
+            menu.addSeparator()
+            for text, fn in self.actions_:
+                menu.addAction(text, fn)
         menu.exec(self.mapToGlobal(pos))
 
     def keyPressEvent(self, e) -> None:
@@ -207,18 +213,50 @@ class PathLabel(QLabel):
             super().keyPressEvent(e)
 
 
+QUANTAM_EXTS = (".csv", ".stl")
+
+
+def _tint(colour: str, alpha: float) -> str:
+    c = QColor(colour)
+    return f"rgba({c.red()}, {c.green()}, {c.blue()}, {alpha})"
+
+
 class DropArea(QLabel):
-    """The QuantAM drop zone (the whole panel takes drops too)."""
+    """The QuantAM drop zone (the whole panel takes drops too). While files
+    are held over the panel it lights up, saying what letting go does:
+    accent outline and tint for a CSV or STL ("Release to add ..."), red
+    for anything else ("Only a parts CSV or STL")."""
 
     browse = pyqtSignal()
 
     def __init__(self, text: str) -> None:
-        super().__init__(f"{text}, or  <a href='#' style='color:{theme.C['accent']}'>Browse…</a>")
+        super().__init__()
+        self.text_idle = f"{text}, or  <a href='#' style='color:{theme.C['accent']}'>Browse…</a>"
+        self.armed = ""                  # "", "ok" or "bad"
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setMinimumHeight(46)
-        self.setStyleSheet(f"border: 1.5px dashed {theme.C['drop_line']}; border-radius: 8px;"
-                           f" color: {theme.C['muted']}; background: {theme.C['drop_bg']};")
         self.linkActivated.connect(lambda _l: self.browse.emit())
+        self.arm(None)
+
+    def arm(self, files: list[str] | None) -> None:
+        """Show what dropping ``files`` would do (None: back to normal)."""
+        C = theme.C
+        if not files:
+            self.armed = ""
+            self.setText(self.text_idle)
+            self.setStyleSheet(f"border: 1.5px dashed {C['drop_line']}; border-radius: 8px;"
+                               f" color: {C['muted']}; background: {C['drop_bg']};")
+            return
+        ok = [f for f in files if f.lower().endswith(QUANTAM_EXTS)]
+        self.armed = "ok" if ok else "bad"
+        colour = C["accent"] if ok else C["bad"]
+        if ok:
+            what = Path(ok[0]).name if len(ok) == 1 else f"{len(ok)} files"
+            self.setText(f"Release to add <b>{html.escape(what)}</b>")
+        else:
+            self.setText("Only a parts CSV or STL")
+        self.setStyleSheet(f"border: 2px solid {colour}; border-radius: 8px; color: {C['text']};"
+                           f" background: {_tint(colour, 0.16)};")
 
 
 def tool_button(icon: str, tip: str, name: str = "") -> QToolButton:
@@ -238,7 +276,8 @@ class PathRow(QWidget):
     open = pyqtSignal(str)
     copied = pyqtSignal(str)
 
-    def __init__(self, label: str, path: Path | None, missing: str = "", name: str = "") -> None:
+    def __init__(self, label: str, path: Path | None, missing: str = "", name: str = "",
+                 actions=()) -> None:
         super().__init__()
         if name:
             self.setObjectName(name)
@@ -254,7 +293,7 @@ class PathRow(QWidget):
             g.addWidget(lab, 1, 0)
             g.setColumnStretch(0, 1)
             return
-        self.path = PathLabel(path)
+        self.path = PathLabel(path, actions)
         self.path.setObjectName((name or "Path") + "Text")
         copy_b = tool_button("copy", f"Copy the path ({label})", (name or "Path") + "Copy")
         open_b = tool_button("folder-open", "Open in Explorer", (name or "Path") + "Open")
@@ -557,6 +596,8 @@ class DetailPanel(QScrollArea):
     generator = pyqtSignal()
     open_path = pyqtSignal(str)
     copied = pyqtSignal(str)            # which path was copied
+    delete_output = pyqtSignal()        # Delete output folder... (its right-click menu)
+    copy_quantam = pyqtSignal()         # Copy QuantAM files (from a folder sharing its JobRef)
     copy_started = pyqtSignal()         # copy the BuildStarted file into the output folder
     use_folder = pyqtSignal(str)        # make this output folder (no BuildStarted file) the build's
     viewer = pyqtSignal()
@@ -575,6 +616,8 @@ class DetailPanel(QScrollArea):
         self.copying: dict = {}         # build key -> (done, total): a file being copied in
         self.users = lambda _jr: []     # JobRef -> the output folders using it (the window's)
         self.inspect = lambda _name: None   # output folder name -> FolderCheck (the window's)
+        # build -> (folder, files) it could take its QuantAM files from (the window's)
+        self.quantam_from = lambda _b: None
         self.fields: JobRefFields | None = None
         self.action: QPushButton | None = None     # the panel's main button, if it has one
         self.confirming: dict = {}      # build key -> (text, until): its action button says it's done
@@ -583,15 +626,30 @@ class DetailPanel(QScrollArea):
         self.show_build(None)
 
     # -- drops anywhere on the panel ----------------------------------------
+    def _drop_area(self):
+        d = self.findChild(QLabel, "DropArea")
+        return d if isinstance(d, DropArea) else None
+
     def dragEnterEvent(self, e) -> None:
         if self.build is not None and e.mimeData().hasUrls():
             e.acceptProposedAction()
+            d = self._drop_area()
+            if d is not None:
+                d.arm([u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()])
 
     def dragMoveEvent(self, e) -> None:
         if self.build is not None and e.mimeData().hasUrls():
             e.acceptProposedAction()
 
+    def dragLeaveEvent(self, e) -> None:
+        d = self._drop_area()
+        if d is not None:
+            d.arm(None)
+
     def dropEvent(self, e) -> None:
+        d = self._drop_area()
+        if d is not None:
+            d.arm(None)
         files = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
         if files:
             self.dropped.emit(files)
@@ -730,6 +788,15 @@ class DetailPanel(QScrollArea):
             copy_b.setObjectName("CopyBuildStarted")
             copy_b.clicked.connect(self.copy_started)
             box.layout().addWidget(right(copy_b))
+        if badge.startswith("Repeated JobRef") and b.set_up:
+            shared = self.quantam_from(b)
+            if shared is not None:
+                folder, files = shared
+                q = button("Copy QuantAM files")
+                q.setObjectName("CopyQuantAM")
+                q.setToolTip(f"From {folder.name} (the same .mtt): " + ", ".join(f.name for f in files))
+                q.clicked.connect(self.copy_quantam)
+                box.layout().addWidget(right(q))
         return box
 
     def _facts(self, b: Build, fields: JobRefFields | None = None) -> QFrame:
@@ -788,8 +855,8 @@ class DetailPanel(QScrollArea):
             g.setColumnStretch(c, 1)
         return facts
 
-    def _path_row(self, label: str, path: Path | None, missing: str, name: str) -> PathRow:
-        r = PathRow(label, path, missing, name)
+    def _path_row(self, label: str, path: Path | None, missing: str, name: str, actions=()) -> PathRow:
+        r = PathRow(label, path, missing, name, actions)
         r.open.connect(self.open_path)
         r.copied.connect(self.copied)
         return r
@@ -863,7 +930,9 @@ class DetailPanel(QScrollArea):
             self.fields.setToolTip("Renames the folder")
             self.fields.left.connect(lambda f=self.fields, b=b: self._renamed(f, b))
         v.addWidget(self._facts(b, self.fields))
-        rows = [self._data_row(b), self._path_row("Output Folder", b.output_dir, "", "OutputFolder")]
+        rows = [self._data_row(b),
+                self._path_row("Output Folder", b.output_dir, "", "OutputFolder",
+                               [("Delete output folder…", self.delete_output.emit)])]
         v.addWidget(section("Folders", vbox(*rows), "folders"))
         if b.status in ("Exporting", "Stalled", "Incomplete", "Exported"):
             v.addWidget(self._quantam(b))
