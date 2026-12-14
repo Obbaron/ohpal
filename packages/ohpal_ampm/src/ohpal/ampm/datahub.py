@@ -17,8 +17,8 @@ its own JR is only the suggestion. The pieces:
 - :func:`read_build_started` -> :class:`BuildInfo`;
 - :func:`normalise_jobref`, :func:`jobref_of`, :func:`output_name`,
   :func:`file_prefix`: JobRefs and the names made from them;
-- :func:`scan`: every build under both roots -> :class:`Build` (status, counts,
-  badges, files);
+- :func:`scan`: every build in the input root, with its output folder ->
+  :class:`Build` (status, counts, badges, files);
 - :func:`classify_file`, :func:`check_parts_csv`, :func:`place_quantam_file`:
   the QuantAM files;
 - :func:`create_output_folder`, :func:`rename_output_folder`.
@@ -42,6 +42,9 @@ TERMINATED = "terminated.txt"
 DEFAULT_MACHINES = {"1QHY97": "MAIN", "1QJ059": "RBV"}
 
 _DAT_RE = re.compile(r"^AMPM_(\d+)_L(\d+)_.*\.dat$", re.IGNORECASE)
+# The date the machine puts at the end of a build data folder's name:
+# JR341_LNC_20260916.mtt_16_09_2026-21_47_28 (its own clock).
+_DATA_DATE_RE = re.compile(r"_(\d{2})_(\d{2})_(\d{4})-\d{2}_\d{2}_\d{2}$")
 _DAT_STAMP_RE = re.compile(r"_(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})\.dat$", re.IGNORECASE)
 _PACKET_RE = re.compile(r"^Packet data for layer (\d+), laser (\d+)\.txt$", re.IGNORECASE)
 _TOKENS_LOG_RE = re.compile(r"^BuildTokens_\d{8}-\d{6}\.log$", re.IGNORECASE)
@@ -629,7 +632,7 @@ class Build:
     """One build: its BuildStarted file, folders, status and what's in them."""
 
     info: BuildInfo
-    input_dir: Path | None                  # the .DAT folder (None: only in the output root)
+    input_dir: Path                         # the .DAT folder
     output_dir: Path | None
     printed: PrintState | None = None
     export: ExportState | None = None
@@ -658,8 +661,7 @@ class Build:
     def name(self) -> str:
         if self.info.name:
             return self.info.name
-        folder = self.input_dir or self.output_dir
-        return folder.name if folder else ""
+        return self.input_dir.name
 
     @property
     def set_up(self) -> bool:
@@ -684,8 +686,8 @@ class Build:
     @property
     def data_name(self) -> str:
         """The build data folder's name (the machine's: ``.mtt`` name and its
-        clock's date), or the name from the ``.mtt`` when that folder is gone."""
-        return self.input_dir.name if self.input_dir is not None else self.name
+        clock's date)."""
+        return self.input_dir.name
 
     @property
     def expected_layers(self) -> list[int]:
@@ -700,7 +702,7 @@ class Build:
 
     @property
     def data_size(self) -> int | None:
-        """Its layer files' total size (bytes); None without its build data folder."""
+        """Its layer files' total size (bytes); None without any."""
         return self.printed.size if self.printed is not None and self.printed.count else None
 
     @property
@@ -716,18 +718,34 @@ class Build:
         """The JobRef offered when setting it up: the ``.mtt``'s."""
         return self.naming.job_in(self.info.mtt)
 
+    def suggested_date(self) -> str:
+        """The date offered when setting it up, as folder names write it: the
+        one in its build data folder's name (the machine's, as it names the
+        folder: ``..._16_09_2026-21_47_28``); without one, ``startTime``'s."""
+        m = _DATA_DATE_RE.search(self.input_dir.name)
+        if m:
+            try:
+                return datetime(int(m.group(3)), int(m.group(2)), int(m.group(1)),
+                                tzinfo=timezone.utc).strftime(self.naming.strftime)
+            except ValueError:
+                pass
+        return self.naming.date_text(self.info)
+
     def suggested_name(self) -> str:
         """The name part offered for its output folder."""
-        return self.naming.default_name(self.info, self.input_dir.name if self.input_dir else "")
+        return self.naming.default_name(self.info, self.input_dir.name)
 
     def proposed_output_name(self) -> str:
-        return self.naming.output_name(self.info, name=self.suggested_name())
+        return self.naming.output_name(self.info, name=self.suggested_name(), date=self.suggested_date())
 
 
 def scan(input_root: str | Path, output_root: str | Path, *, stall_minutes: float = 10,
          now: datetime | None = None, check_csv: bool = True,
          naming: Naming = NAMING) -> list[Build]:
-    """Every build under both roots, newest first."""
+    """Every build in the input root (a ``.DAT`` folder with its BuildStarted
+    file), with its output folder if it has one, newest first. Output folders
+    whose build data folder is gone aren't listed (2026-12-14: the app is for
+    getting builds from the input root to the output root)."""
     now = now or datetime.now(timezone.utc)
     builds: dict[tuple[str, str], Build] = {}
     seen_in: dict[tuple[str, str], int] = {}
@@ -747,12 +765,11 @@ def scan(input_root: str | Path, output_root: str | Path, *, stall_minutes: floa
             info = read_build_started(f)
         except ValueError:
             continue
-        seen_out[info.identity] = seen_out.get(info.identity, 0) + 1
         b = builds.get(info.identity)
         if b is None:
-            builds[info.identity] = Build(info=info, input_dir=None, output_dir=f.parent,
-                                          naming=naming)
-        elif b.output_dir is None:
+            continue    # (its build data folder is gone: not listed)
+        seen_out[info.identity] = seen_out.get(info.identity, 0) + 1
+        if b.output_dir is None:
             b.output_dir = f.parent
     for folder in bare:
         b = match_bare_output(folder, builds.values())
@@ -779,19 +796,14 @@ def scan(input_root: str | Path, output_root: str | Path, *, stall_minutes: floa
 
 
 def jobref_repeat(b: Build, users: dict[str, list[str]]) -> str:
-    """The badge for a JobRef used by more than one output folder ("" if it
-    isn't). A build not set up yet is checked with its ``.mtt``'s JobRef, the
-    one it would be given."""
+    """The note for a set-up build whose JobRef another output folder uses
+    too ("" if none). Only a note (the panel shows it; the list doesn't
+    mark it): repeats are common (folders not renamed, stacked builds)."""
     if b.output_dir is not None and b.status != "Printing":
         jr = b.jobref
         others = [n for n in users.get(jr, ()) if n != b.output_dir.name] if jr else []
         if others:
             return f"Repeated JobRef: {jr} is also used by " + ", ".join(others)
-    elif b.status == "Not set up":
-        jr = b.suggested_jobref()
-        if jr and users.get(jr):
-            return (f"Repeated JobRef: {jr}, from its .mtt, is already used by "
-                    + ", ".join(users[jr]) + "; give it its own when setting it up")
     return ""
 
 
@@ -820,7 +832,7 @@ def match_bare_output(folder: Path, builds) -> Build | None:
     its name alone (the roots may have moved), else, with no log to go by, the
     build whose output folder would have this name. None when nothing fits,
     or more than one build does."""
-    builds = [b for b in builds if b.input_dir is not None]
+    builds = list(builds)
     src = export_source(folder)
     if src:
         want = _norm_path(src)
@@ -855,19 +867,27 @@ def refresh(b: Build, *, stall_minutes: float = 10, now: datetime | None = None,
     info = b.info
     b.badges = [x for x in b.badges if x.startswith(("The same build", "Repeated JobRef"))]
     b.missing, b.rate, b.eta, b.stall_note = [], None, None, ""
-    b.printed = read_print(b.input_dir) if b.input_dir is not None else None
+    b.printed = read_print(b.input_dir)
     b.export = read_export(b.output_dir) if b.output_dir is not None else None
     p, e = b.printed, b.export
 
     if info.uneven:
         b.badges.append("Layer heights aren't evenly spaced")
     if b.no_build_started and b.output_dir is not None:
-        b.badges.append("The output folder has no BuildStarted file: AMPM Viewer needs it "
-                        "for the part layout")
+        b.badges.append("The output folder has no BuildStarted file")
     # (No check of startTime against the layer files' time stamps: those come
     # from the machine's own clock, which is often hours out, 2026-12-09.)
-    if p is not None and not p.printing and 0 < p.count < info.layers:
-        b.badges.append(f"Stopped at layer {max(p.layers)} of {info.layers}")
+    # Printed: stopped before its last layer, and layers with no layer file
+    # (gaps: a whole print, BuildEnded and all, can still miss some).
+    if p is not None and not p.printing and p.count:
+        last = max(p.layers)
+        if last < info.layers:
+            b.badges.append(f"Stopped at layer {last} of {info.layers}")
+        gaps = [n for n in range(1, last + 1) if n not in p.layers]
+        if gaps:
+            n = len(gaps)
+            b.badges.append(f"{n} layer{'s have' if n != 1 else ' has'} no layer file: "
+                            f"layer{'s' if n != 1 else ''} {format_layers(gaps)}")
 
     expected = b.expected_layers
     if p is not None and p.printing:

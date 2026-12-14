@@ -255,13 +255,15 @@ def test_exported_incomplete_and_old_exports(tmp_path):
     assert b.status == "Incomplete" and b.missing == [10]
 
 
-def test_only_in_the_output_root(tmp_path):
+def test_only_in_the_output_root_isnt_listed(tmp_path):
+    """An output folder whose build data folder is gone isn't a build here,
+    but its JobRef still counts as used."""
     d = dat_build(tmp_path / "gone", printed=10)
     o = output(tmp_path / "out", d)
     packets(o, range(1, 11))
-    b = one(tmp_path / "in", tmp_path / "out", now=NOW)
-    assert b.input_dir is None and b.output_dir == o
-    assert (b.status, b.done, b.total) == ("Exported", 10, 10)
+    assert dh.scan(tmp_path / "in", tmp_path / "out", now=NOW) == []
+    jr = dh.NAMING.jobref_of(o.name)
+    assert jr and o.name in dh.jobref_folders(tmp_path / "out", [], dh.NAMING)[jr]
 
 
 def test_matched_by_identity_not_by_name(tmp_path):
@@ -291,8 +293,7 @@ def test_export_without_build_started_found_from_its_log(tmp_path):
     assert dh.export_source(o) == str(d)
     b = one(tmp_path / "in", tmp_path / "out", now=NOW)
     assert b.output_dir == o and b.no_build_started and (b.status, b.done) == ("Exported", 10)
-    assert b.badges == [("The output folder has no BuildStarted file: AMPM Viewer needs it "
-                         "for the part layout")]
+    assert b.badges == ["The output folder has no BuildStarted file"]
     copy = dh.copy_build_started(b)
     assert copy.parent == o and copy.name == b.info.path.name and not b.no_build_started
     b = one(tmp_path / "in", tmp_path / "out", now=NOW)
@@ -469,9 +470,7 @@ def test_a_reprint_is_its_own_build_and_a_repeated_jobref_is_flagged(tmp_path):
     assert len(builds) == 2
     by_dir = {x.input_dir: x for x in builds}
     assert by_dir[a].jobref == "JR331" and by_dir[b].jobref == ""
-    assert not by_dir[a].badges, "the first print's JobRef is its own"
-    assert by_dir[b].badges == [("Repeated JobRef: JR331, from its .mtt, is already used by "
-                                 "JR331_20260612_LNC; give it its own when setting it up")]
+    assert not by_dir[a].badges and not by_dir[b].badges, "not set up: no note yet (setup says so)"
     assert by_dir[b].data_name == b.name and by_dir[b].suggested_jobref() == "JR331"
     output(tmp_path / "out", b, name="JR331_20260614_LNC")
     builds = dh.scan(tmp_path / "in", tmp_path / "out", now=NOW)
@@ -562,3 +561,30 @@ def test_spans_and_sizes_written():
     assert dh.format_size(None) == "-" and dh.format_size(512) == "512 bytes"
     assert dh.format_size(12_400) == "12 KB" and dh.format_size(1_840_000_000) == "1.8 GB"
     assert dh.format_size(640_000_000) == "640 MB"
+
+
+def test_a_whole_print_with_layer_files_missing(tmp_path):
+    """Ended with BuildEnded at its last layer, but layer files missing in
+    between (JR341: 2706 of 2772): not "stopped", the gaps named."""
+    dat_build(tmp_path / "in", printed=10, skip=(3, 4, 5, 8))
+    b = one(tmp_path / "in", tmp_path / "out", now=NOW)
+    assert b.badges == ["4 layers have no layer file: layers 3-5, 8"]
+    assert b.total == 6, "the export expects the layer files there are"
+
+
+def test_stopped_early_with_a_gap_too(tmp_path):
+    dat_build(tmp_path / "in", printed=6, skip=(2,))
+    b = one(tmp_path / "in", tmp_path / "out", now=NOW)
+    assert b.badges == ["Stopped at layer 6 of 10", "1 layer has no layer file: layer 2"]
+
+
+def test_suggested_date_from_the_build_data_folder(tmp_path):
+    """The date offered at setup is the one in the build data folder's name
+    (as the machine named it), not startTime's; without one, startTime's."""
+    dat_build(tmp_path / "in", "1QHY97/LNC_JR331_20260612.mtt_01_02_2026-10_00_00")
+    b = one(tmp_path / "in", tmp_path / "out", now=NOW)
+    assert b.suggested_date() == "20260201" and b.info.start_local.strftime("%Y%m%d") == "20260612"
+    assert b.proposed_output_name() == "JR331_20260201_LNC"
+    assert dh.Naming(date="YYYY-MM-DD").output_name(b.info, date="2026-02-01").startswith("JR331_2026-02-01")
+    dat_build(tmp_path / "in2", "1QHY97/odd folder")
+    assert one(tmp_path / "in2", tmp_path / "out", now=NOW).suggested_date() == "20260612", "startTime's"

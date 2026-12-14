@@ -277,7 +277,6 @@ class JobRefFields(QObject):
         self.jobref.setPlaceholderText(naming.blank_jobref)
         self.date = self._edit(date, "DateEdit")
         self.date.setPlaceholderText(naming.date)
-        self.date.setToolTip(f"The date in the folder's name ({naming.date}); the day the print started")
         self.name = self._edit(name, "NameEdit")
         self.warning = QLabel()
         self.warning.setObjectName("JobRefWarning")
@@ -296,7 +295,7 @@ class JobRefFields(QObject):
         return [self.jobref, self.date, self.name]
 
     def setToolTip(self, tip: str) -> None:
-        for e in (self.jobref, self.name):
+        for e in self.edits():
             e.setToolTip(tip)
 
     def place(self, g: QGridLayout, row: int) -> None:
@@ -499,7 +498,7 @@ class ActionButton(QPushButton):
 
 class DetailPanel(QScrollArea):
     """The selected build. Printing: what's printed so far, nothing to do yet.
-    Not set up: a setup page (its JobRef and name, then Ready for DataHUB).
+    Not set up: a setup page (its JobRef and name, then Create output folder).
     From Ready for DataHUB on: its information, the folders, the QuantAM files
     once it's exporting, and Open in AMPM Viewer once it's exported."""
 
@@ -610,11 +609,10 @@ class DetailPanel(QScrollArea):
     def _header(self, v: QVBoxLayout, b: Build) -> None:
         """Title and status, machine and start, the status's bar, any badges."""
         fg, bg = theme.PILL[b.status]
-        if b.set_up:
-            text = (f"{html.escape(b.jobref or '-')}&nbsp; <span style='font-weight:400'>"
-                    f"{html.escape(breakable(b.folder_name))}</span>")
-        else:
-            text = f"<span style='font-weight:500'>{html.escape(breakable(b.data_name))}</span>"
+        # Its JobRef and name: the output folder's once set up, the .mtt's before.
+        jobref, name = (b.jobref, b.folder_name) if b.set_up else (b.job, b.suggested_name())
+        text = (f"{html.escape(jobref or '-')}&nbsp; <span style='font-weight:400'>"
+                f"{html.escape(breakable(name))}</span>")
         title = QLabel(text)
         title.setObjectName("BuildTitle")
         title.setWordWrap(True)
@@ -678,7 +676,6 @@ class DetailPanel(QScrollArea):
         if b.no_build_started and badge.startswith("The output folder has no BuildStarted"):
             copy_b = button("Copy BuildStarted file", primary=True)
             copy_b.setObjectName("CopyBuildStarted")
-            copy_b.setToolTip(f"Copy {b.info.path.name} from the build data folder into the output folder")
             copy_b.clicked.connect(self.copy_started)
             box.layout().addWidget(right(copy_b))
         return box
@@ -746,9 +743,7 @@ class DetailPanel(QScrollArea):
         return r
 
     def _data_row(self, b: Build) -> PathRow:
-        return self._path_row("Build Data Folder", b.input_dir,
-                              "Not found: the build data folder has gone from the input root",
-                              "DataFolder")
+        return self._path_row("Build Data Folder", b.input_dir, "", "DataFolder")
 
     def _big_button(self, v: QVBoxLayout, text: str, name: str) -> QPushButton:
         """The panel's one main action, full width at its bottom."""
@@ -767,7 +762,7 @@ class DetailPanel(QScrollArea):
         then the button is its next action again. Clicks wait till then (so a
         double click can't start the next action). Lasts through the panel
         being rebuilt; ``from_text``: the label it was clicked as, when the
-        panel will have a new button by then (Ready for DataHUB)."""
+        panel will have a new button by then (Create output folder)."""
         self.confirming[key] = (text, time.monotonic(), from_text)
         self._show_confirm(key)
 
@@ -795,11 +790,11 @@ class DetailPanel(QScrollArea):
 
     def _setup(self, v: QVBoxLayout, b: Build, keep) -> None:
         naming = self.settings.naming()
-        jr, name, date = keep or (b.suggested_jobref(), b.suggested_name(), naming.date_text(b.info))
+        jr, name, date = keep or (b.suggested_jobref(), b.suggested_name(), b.suggested_date())
         self.fields = JobRefFields(b, naming, self.users, jr, date, name)
         v.addWidget(self._facts(b, self.fields))
         v.addWidget(section("Folders", self._data_row(b), "folders"))
-        go = self._big_button(v, "Ready for DataHUB", "SetUp")
+        go = self._big_button(v, "Create output folder", "SetUp")
         go.clicked.connect(lambda: self.set_up.emit(*self.fields.value()))
         self.fields.submit.connect(go.click)
         self.fields.changed.connect(lambda: go.setEnabled(not self.fields.problem()))
@@ -812,7 +807,7 @@ class DetailPanel(QScrollArea):
             self.fields = JobRefFields(b, naming, self.users, jr, date, name)
             # A change renames the output folder as soon as it's made: Enter,
             # or leaving the field (only until DataHUB exports into it).
-            self.fields.setToolTip("Renames the output folder when you press Enter or leave the field")
+            self.fields.setToolTip("Renames the folder")
             self.fields.left.connect(lambda f=self.fields, b=b: self._renamed(f, b))
         v.addWidget(self._facts(b, self.fields))
         rows = [self._data_row(b), self._path_row("Output Folder", b.output_dir, "", "OutputFolder")]

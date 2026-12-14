@@ -54,63 +54,65 @@ def sections(w) -> list[str]:
     return [f.property("section") for f in w.panel.widget().findChildren(QFrame, "Section")]
 
 
-DEFAULT = ["JR352", "JR350r", "JR351", "JR350", "JR331", "JR349", "JR347", "JR348", "JR299", "JR288"]
+DEFAULT = ["JR352", "JR350r", "JR351", "JR350", "JR349", "JR348", "JR347", "JR331", "JR299"]
 
 
 def test_list(win):
-    """Grouped by status (Stalled, Incomplete and Exported at the bottom),
-    newest first in each. A build gets its JobRef when it's set up: until
-    then the Job cell is blank and Name is its build data folder's."""
+    """Newest first (not grouped by status); output folders whose build data
+    folder is gone (JR288) aren't listed. Job and Name: the .mtt's until a build is set up,
+    then its output folder's. A repeated JobRef isn't marked in the list."""
     w = win
     assert rows(w) == DEFAULT
-    assert rows(w, STATUS) == ["Printing", "Not set up", "Not set up", "Ready for DataHUB", "Exporting",
-                               "Stalled", "Incomplete", "Exported", "Exported", "Exported"]
-    assert rows(w, JOB) == ["", "", "", "JR350", "JR331", "JR349", "JR347", "JR348", "JR299", "JR288"]
+    assert rows(w, STATUS) == ["Printing", "Not set up", "Not set up", "Ready for DataHUB", "Stalled",
+                               "Exported", "Incomplete", "Exporting", "Exported"]
+    assert rows(w, JOB) == ["JR352", "JR350", "JR351", "JR350", "JR349", "JR348", "JR347", "JR331",
+                            "JR299"], "the reprint of JR350's .mtt shows JR350 too"
     names = rows(w, NAME)
-    assert names[2].startswith("JR351_SP_Walls.mtt_") and names[3] == "Ti64_Coupons"
-    assert w.table.horizontalHeader().sortIndicatorSection() == STATUS
+    assert names[:4] == ["IN718_Lattice", "Ti64_Coupons", "SP_Walls", "Ti64_Coupons"]
+    head = w.table.horizontalHeader()
+    assert (head.sortIndicatorSection(), head.sortIndicatorOrder()) == (STARTED, Qt.SortOrder.DescendingOrder)
     assert set(rows(w, MACHINE)) == {"MAIN", "RBV"}
     machine = w.proxy.index(0, MACHINE)
     assert machine.data(Qt.ItemDataRole.ToolTipRole) == "Serial number 1QJ059"
     assert dict(zip(rows(w), rows(w, CSV)))["JR349"] == "✗", "another build's CSV"
     badged = {j for j, b in zip(rows(w), (w.proxy.index(r, JOB).data(Qt.ItemDataRole.UserRole + 3)
                                           for r in range(w.proxy.rowCount()))) if b}
-    assert badged == {"JR299", "JR350r"}, "JR331's clock is 11 h out: not a badge"
-    name = w.proxy.index(rows(w).index("JR288"), NAME).data(Qt.ItemDataRole.ToolTipRole)
-    assert "wasn't found" in name, "only in the output root"
-    assert w.counts.text() == "10 builds  ·  1 printing  ·  1 exporting  ·  1 stalled  ·  1 incomplete"
+    assert badged == {"JR299"}, "JR331's clock is 11 h out: not a badge; a repeated JobRef: not marked"
+    name = w.proxy.index(rows(w).index("JR351"), NAME).data(Qt.ItemDataRole.ToolTipRole)
+    assert "Build data folder: " in name, "not set up: its build data folder's name too"
+    assert w.counts.text() == "9 builds  ·  1 printing  ·  1 exporting  ·  1 stalled  ·  1 incomplete"
     assert "GB free" in w.free_label.text()
 
 
 def test_sort_is_stable_and_kept(win):
     w = win
     w.table.sortByColumn(MACHINE, Qt.SortOrder.AscendingOrder)
-    assert rows(w) == ["JR351", "JR350", "JR331", "JR348", "JR352", "JR350r", "JR349", "JR347", "JR299",
-                       "JR288"], "by machine, then status, then newest first"
+    assert rows(w) == ["JR351", "JR350", "JR348", "JR331", "JR352", "JR350r", "JR349", "JR347",
+                       "JR299"], "by machine, then newest first"
     w.table.sortByColumn(MACHINE, Qt.SortOrder.DescendingOrder)
     assert rows(w)[:4] == ["JR352", "JR350r", "JR349", "JR347"], "only the clicked column reverses"
     before = rows(w)
     w.rescan()
     assert rows(w) == before, "the order survives a refresh"
     w.table.sortByColumn(JOB, Qt.SortOrder.AscendingOrder)
-    assert rows(w) == ["JR288", "JR299", "JR331", "JR347", "JR348", "JR349", "JR350",
-                       "JR352", "JR350r", "JR351"], "no JobRef yet: last"
+    assert rows(w) == ["JR299", "JR331", "JR347", "JR348", "JR349", "JR350r", "JR350",
+                       "JR351", "JR352"], "by number; JR350 twice: the earlier keys decide"
     w.table.sortByColumn(JOB, Qt.SortOrder.DescendingOrder)
-    assert rows(w) == ["JR350", "JR349", "JR348", "JR347", "JR331", "JR299", "JR288",
-                       "JR352", "JR350r", "JR351"], "and last the other way round too"
+    assert rows(w) == ["JR352", "JR351", "JR350r", "JR350", "JR349", "JR348", "JR347", "JR331",
+                       "JR299"]
 
 
 def test_search_and_machine_filter(win):
     w = win
     w.search.setText("jr34")
-    assert rows(w) == ["JR349", "JR347", "JR348"]
+    assert rows(w) == ["JR349", "JR348", "JR347"]
     w.search.setText("cucr")
     assert rows(w) == ["JR347"]
     w.search.setText("jr351")
     assert rows(w) == ["JR351"], "found by its .mtt before it has a JobRef"
     w.search.setText("")
     w.machine.setCurrentText("MAIN")
-    assert rows(w) == ["JR351", "JR350", "JR331", "JR348"]
+    assert rows(w) == ["JR351", "JR350", "JR348", "JR331"]
 
 
 def test_panel_per_status(win):
@@ -124,6 +126,7 @@ def test_panel_per_status(win):
     assert sections(w) == ["folders"] and not w.panel.widget().findChildren(QPushButton)
     w.select(key(w, "JR351"))
     assert sections(w) == ["folders"] and has(w, "SetUp")
+    assert push(w, "SetUp").text() == "Create output folder"
     b = w.current()
     f = w.panel.fields
     assert (f.jobref.text(), f.date.text(), f.name.text()) == ("JR351", f"{b.info.start_local:%Y%m%d}", "SP_Walls")
@@ -163,7 +166,7 @@ def test_panel_per_status(win):
 
 
 def test_set_up(win):
-    """Ready for DataHUB makes the output folder from the JobRef (typed with
+    """Create output folder makes the output folder from the JobRef (typed with
     or without JR, leading zeros dropped), the date and the name."""
     w = win
     b = w.build_for(key(w, "JR351"))
@@ -191,11 +194,14 @@ def test_set_up(win):
     nb = w.build_for(key(w, "-"))
     assert nb.output_dir.name.startswith("JRXXX_") and rows(w, JOB)[rows(w).index("-")] == "-"
     assert not nb.badges, "a blank JobRef is never a repeat"
+    for order in (Qt.SortOrder.AscendingOrder, Qt.SortOrder.DescendingOrder):
+        w.table.sortByColumn(JOB, order)
+        assert rows(w)[-1] == "-", "no JobRef: last, either way round"
 
 
 def test_a_repeated_jobref(win):
     """The reprint of JR350's .mtt: its JobRef is already used. The list and
-    the field say so at once; Ready for DataHUB asks first, and goes ahead if
+    the field say so at once; Create output folder asks first, and goes ahead if
     told to; then both builds carry the warning."""
     w = win
     w.select(key(w, "JR350r"))
@@ -241,7 +247,7 @@ def test_rename_while_ready(win, qapp):
     enter(w.panel.fields.jobref, "361")
     nb = w.build_for(b.key)
     assert nb.output_dir.name == f"JR361_{b.info.start_local:%Y%m%d}_Ti64_Coupons"
-    assert not b.output_dir.exists() and "paste it again" in w.statusBar().currentMessage()
+    assert not b.output_dir.exists() and w.statusBar().currentMessage() == f"Renamed to {nb.output_dir.name}"
     enter(w.panel.fields.date, "20261130")
     enter(w.panel.fields.name, "Coupons")
     nb = w.build_for(b.key)
@@ -370,7 +376,7 @@ def test_scans_in_the_background(qapp, roots):
     while not w.model.builds and time.time() < deadline:
         qapp.processEvents()
         time.sleep(0.02)
-    assert len(w.model.builds) == 10 and w.checked.text().startswith("Checked ")
+    assert len(w.model.builds) == 9 and w.checked.text().startswith("Checked ")
     w.close()
 
 
@@ -660,14 +666,14 @@ def test_tooltips(win):
     w = win
     tip = Qt.ItemDataRole.ToolTipRole
     heads = [w.proxy.headerData(c, Qt.Orientation.Horizontal, tip) for c in range(len(COLS))]
-    assert all(heads) and heads[CSV].startswith("Laser parameter CSV exported from QuantAM")
+    assert all(h for c, h in enumerate(heads) if c != STATUS) and heads[CSV].startswith("QuantAM's parts CSV")
 
     def cell(job, col):
         row = rows(w).index(job)
         return w.proxy.index(row, col).data(tip)
 
     assert cell("JR331", NAME).endswith("\n.mtt: LNC_JR331_20260612.mtt"), "the full .mtt name"
-    assert cell("JR351", NAME) == "JR351_SP_Walls.mtt"
+    assert cell("JR351", NAME).startswith("JR351_SP_Walls.mtt\nBuild data folder: JR351_SP_Walls.mtt_")
     assert cell("JR331", JOB).startswith("Build data: ") and "\nOutput: " in cell("JR331", JOB)
     assert cell("JR351", JOB).endswith("Output folder not made yet")
     assert "JR299" in rows(w) and cell("JR299", JOB).endswith("The same build is in 2 build data folders")
@@ -887,10 +893,10 @@ def test_tooltips_wait(qapp):
 
 
 def test_action_buttons_say_they_are_done(win, qapp, monkeypatch, tmp_path):
-    """Ready for DataHUB, Open DataHUB Generator, Open in AMPM Viewer and Copy
+    """Create output folder, Open DataHUB Generator, Open in AMPM Viewer and Copy
     BuildStarted file: the panel's action button says it's done, in green,
-    for a moment (clicks wait), then shows its next action. Ready for DataHUB
-    opens DataHUB Generator too, unless that's turned off in Settings."""
+    for a moment (clicks wait), then shows its next action. Create output
+    folder opens DataHUB Generator too, unless that's turned off in Settings."""
     import time
 
     from datahub_setup import launch, panel
@@ -917,7 +923,7 @@ def test_action_buttons_say_they_are_done(win, qapp, monkeypatch, tmp_path):
     go = push(w, "Generator")
     assert go.text() == "✓  Output folder created  ·  DataHUB Generator opened"
     assert not go.isEnabled(), "a second click waits"
-    assert started == [str(gen)], "Ready for DataHUB opened DataHUB Generator"
+    assert started == [str(gen)], "Create output folder opened DataHUB Generator"
     settle()
     go = push(w, "Generator")
     assert go.text() == "Open DataHUB Generator" and go.isEnabled()
@@ -1014,5 +1020,3 @@ def test_facts_print_time_and_size(win):
     assert shown() == {"PrintTime": "13 min", "ExportTime": "9 min"}
     w.select(key(w, "JR299"))                       # exported before the app: no log
     assert shown()["ExportTime"] == "-"
-    w.select(key(w, "JR288"))                       # its build data folder gone
-    assert shown() == {"PrintTime": "-", "ExportTime": "-"}

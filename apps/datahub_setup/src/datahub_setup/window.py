@@ -456,7 +456,7 @@ class MainWindow(QMainWindow):
             self.free_label.setText(f"{drive} {self.free / 1e9:,.0f} GB free  ")
 
     def _notify(self, old: dh.Build, new: dh.Build) -> None:
-        name = (new.jobref or new.folder_name) if new.set_up else new.data_name
+        name = (new.jobref or new.folder_name) if new.set_up else (new.job or new.suggested_name())
         msg = None
         if old.status == "Printing" and new.status != "Printing":
             msg = f"{name} finished printing"
@@ -539,13 +539,13 @@ class MainWindow(QMainWindow):
         own = b.output_dir.name if b.output_dir is not None else None
         used = [n for n in self.jobref_users(jr) if n != own] if jr else []
         if used and not self.ask("Use a repeated JobRef?",
-                                 f"{jr} is already used by {', '.join(used)}. Each build should have "
-                                 "its own JobRef. Use it anyway?", "Use it anyway"):
+                                 f"{jr} is already used by {', '.join(used)}. Use it anyway?",
+                                 "Use it anyway"):
             return None
         return jr
 
     def set_up_build(self, typed: str, name: str, date: str = "") -> None:
-        """Ready for DataHUB: make the output folder, named from its JobRef,
+        """Create output folder: make the output folder, named from its JobRef,
         date and name, with the BuildStarted file copied in."""
         b = self.current()
         if b is None or b.status != "Not set up":
@@ -571,7 +571,7 @@ class MainWindow(QMainWindow):
             "generator", "DataHUB Generator", quiet=True)
         self.panel.confirming.pop(b.key, None)
         self.panel.confirm(b.key, "Output folder created" + ("  ·  DataHUB Generator opened" if opened else ""),
-                           from_text="Ready for DataHUB")
+                           from_text="Create output folder")
         b = copy.copy(b)
         b.output_dir = folder
         self._rerun(b)
@@ -589,13 +589,12 @@ class MainWindow(QMainWindow):
             return
         try:
             folder = dh.rename_output_folder(b, jr, name, date or None)
-        except (dh.FolderInUse, FileExistsError) as exc:
+        except (dh.FolderInUse, FileExistsError, ValueError) as exc:
             chrome.tell(self, "Rename", str(exc))
             self.panel.show_build(b, force=True, reset=True)
             return
-        except (OSError, ValueError) as exc:
-            chrome.tell(self, "Rename", f"{b.output_dir.name} couldn't be renamed: {exc}. "
-                        "Close anything that has it open (an Explorer window) and try again.")
+        except OSError:
+            chrome.tell(self, "Rename", f"{b.output_dir.name} is open somewhere (an Explorer window?)")
             self.panel.show_build(b, force=True, reset=True)
             return
         if folder == b.output_dir:
@@ -603,9 +602,7 @@ class MainWindow(QMainWindow):
         b = copy.copy(b)
         b.output_dir = folder
         self._rerun(b)
-        self.statusBar().showMessage(
-            f"Renamed to {folder.name}. If you've already pasted the output folder into "
-            "DataHUB Generator, paste it again.", 60000)
+        self.statusBar().showMessage(f"Renamed to {folder.name}", 60000)
         self.rescan()
 
     def copy_build_started(self) -> None:
@@ -646,8 +643,7 @@ class MainWindow(QMainWindow):
             program = settings_mod.installed_viewer()
             if not program:
                 need = ".".join(map(str, settings_mod.MIN_VIEWER))
-                chrome.tell(self, label, f"AMPM Viewer {need} or later isn't installed for "
-                            "this Windows user. Install it, then try again.")
+                chrome.tell(self, label, f"AMPM Viewer {need} or later isn't installed")
                 return False
         else:
             program = getattr(self.settings, which)
@@ -737,8 +733,7 @@ class MainWindow(QMainWindow):
             src = chosen[stl_kind]
             if stl_kind == "supports" and not self.ask(
                     "Use the supports STL?",
-                    f"{src.name} looks like QuantAM's supports export (it ends _s). "
-                    "AMPM Viewer's masking normally uses the parts STL.", "Use it") or e is not None and e.stl is not None and not self.ask(
+                    f"{src.name} is the supports STL.", "Use it") or e is not None and e.stl is not None and not self.ask(
                     "Replace the STL?", f"{b.output_dir.name} already has {e.stl.name}.", "Replace"):
                 stl_kind = None
             if stl_kind is not None:
@@ -879,7 +874,7 @@ class MainWindow(QMainWindow):
         if saved is not None and head.restoreState(saved):
             self._name_fill.fill_on_show = False
         chain = []
-        for item in uistate.get_json(s, "list/order", []) or []:   # ("list/sort" before 2026-12-10)
+        for item in uistate.get_json(s, "list/sorted", []) or []:   # (list/sort, list/order before)
             try:
                 col, order = int(item[0]), Qt.SortOrder(int(item[1]))
             except (TypeError, ValueError, IndexError):
@@ -902,8 +897,9 @@ class MainWindow(QMainWindow):
         s.setValue("window/size", self.normalGeometry().size()
                    if self.isMaximized() or self.isFullScreen() else self.size())
         s.setValue("list/header", self.table.horizontalHeader().saveState())
-        uistate.set_json(s, "list/order", [[c, o.value] for c, o in self.proxy.chain])
+        uistate.set_json(s, "list/sorted", [[c, o.value] for c, o in self.proxy.chain])
         s.remove("list/sort")
+        s.remove("list/order")   # (0.3.0's status-first default: dropped, 2026-12-14)
         s.setValue("list/machine", self.machine.currentText())
         uistate.set_json(s, "list/selected", list(self.selected_key) if self.selected_key else None)
         s.setValue("panel/width", self.split.sizes()[1] if self._panel_user else "")

@@ -182,7 +182,7 @@ def make(base: Path) -> tuple[Path, Path]:
     for f in d.iterdir():
         if f.is_file():
             (copy / f.name).write_bytes(f.read_bytes())
-    # Only in the output root (its .DAT folder cleared out)
+    # Only in the output root (its .DAT folder cleared out): not listed
     gone = dat_folder(base / "gone", "1QJ059", at(90), "JR288_Old_Build.mtt", 20, 20)
     o = out_folder(out, gone, "JR288_Old_Build")
     packets(o, range(1, 21))

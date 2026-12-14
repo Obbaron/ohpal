@@ -31,20 +31,15 @@ TICK, CROSS, NONE = "✓", "✗", "-"
 
 # What each column is (its header's tooltip).
 HEADER_TIPS = [
-    ("JobRef: given when the build is set up, at the start of its output folder's "
-     "name (blank until then; a dash for none)"),
+    "JobRef: from the .mtt until the build is set up, then from its output folder's name",
     "When the print started (startTime in the build's BuildStarted file)",
-    ("Until it's set up, the build data folder's name (as the machine made it); "
-     "then the name in its output folder's name"),
+    "From the .mtt until the build is set up, then from its output folder's name",
     "The printer, by the names set in Settings",
-    ("Where the build is: Printing, Not set up, Ready for DataHUB, Exporting, "
-     "Stalled, Incomplete or Exported"),
-    ("Layers DataHUB has exported as packet files, of the layers printed "
-     "(while printing: the layers printed so far)"),
-    ("Laser parameter CSV exported from QuantAM, checked against the build's "
-     "part positions"),
-    "The build plate's STL exported from QuantAM, used by AMPM Viewer to mask the data",
-    "AMPM Viewer's DataStore: the build's data prepared once in the viewer for plotting",
+    None,   # (the status pills say it)
+    "Layers exported, of the layers printed",
+    "QuantAM's parts CSV, checked against the build",
+    "QuantAM's build plate STL, for masking",
+    "Built in AMPM Viewer",
 ]
 
 
@@ -105,7 +100,9 @@ class BuildsModel(QAbstractTableModel):
         if role == SORT_ROLE:
             return self._key(b, c)
         if role == BADGE_ROLE:
-            return b.badges
+            # (A repeated JobRef isn't marked in the list: repeats are common,
+            # 2026-12-14; the panel says so.)
+            return [x for x in b.badges if not x.startswith("Repeated JobRef")]
         if role == Qt.ItemDataRole.ToolTipRole:
             return self._tip(b, c)
         if role == Qt.ItemDataRole.TextAlignmentRole and c in (CSV, STL, DATASTORE):
@@ -123,12 +120,12 @@ class BuildsModel(QAbstractTableModel):
 
     def _text(self, b: Build, c: int) -> str:
         e = b.export
-        if c == JOB:
-            return (b.jobref or NONE) if b.set_up else ""
+        if c == JOB:      # the .mtt's until it's set up, then its output folder's
+            return (b.jobref if b.set_up else b.job) or NONE
         if c == STARTED:
             return started_text(b)
         if c == NAME:
-            return (b.folder_name or b.name) if b.set_up else b.data_name
+            return (b.folder_name or b.name) if b.set_up else b.suggested_name()
         if c == MACHINE:
             return self.settings.machine(b.info.serial)
         if c == STATUS:
@@ -145,7 +142,8 @@ class BuildsModel(QAbstractTableModel):
 
     def _key(self, b: Build, c: int):
         if c == JOB:            # None (no JobRef) sorts last: see SortProxy
-            return int(b.jobref[len(b.naming.prefix):]) if b.set_up and b.jobref else None
+            jr = b.jobref if b.set_up else b.job
+            return int(jr[len(b.naming.prefix):]) if jr else None
         if c == STARTED:
             return b.info.start.timestamp()
         if c == STATUS:
@@ -160,8 +158,7 @@ class BuildsModel(QAbstractTableModel):
         """What lies behind a cell's value."""
         e = b.export
         if c == JOB:
-            lines = [f"Build data: {b.input_dir}" if b.input_dir is not None
-                     else "Build data folder not found",
+            lines = [f"Build data: {b.input_dir}",
                      f"Output: {b.output_dir}" if b.output_dir is not None else "Output folder not made yet"]
             return "\n".join(lines + ([""] + b.badges if b.badges else []))
         if c == STARTED:
@@ -170,7 +167,9 @@ class BuildsModel(QAbstractTableModel):
             tip = b.info.mtt or "(no .mtt name)"
             if b.set_up:
                 tip = f"{b.output_dir.name}\n.mtt: {tip}"
-            return tip if b.input_dir is not None else tip + "\nThe build data folder wasn't found."
+            else:
+                tip = f"{tip}\nBuild data folder: {b.input_dir.name}"
+            return tip
         if c == MACHINE:
             return f"Serial number {b.info.serial}"
         if c == STATUS:
@@ -197,7 +196,7 @@ class BuildsModel(QAbstractTableModel):
             return e.stl.name + ("\nThe supports STL" if is_supports_stl(e.stl) else "")
         if c == DATASTORE:
             return ("Built in AMPM Viewer" if e is not None and e.datastore
-                    else "Not built yet: AMPM Viewer builds it when the build is opened there")
+                    else "Not built yet")
         return None
 
 
@@ -209,17 +208,16 @@ def status_tip(b: Build) -> str:
     """The status, for this build, in a line or two."""
     e = b.export
     if b.status == "Printing":
-        return (f"Printing: layer {b.done} of {b.total}. DataHUB can export it once it "
-                "has finished printing.")
+        return f"Printing: layer {b.done} of {b.total}"
     if b.status == "Not set up":
-        return "Printed. Not set up yet: give it its JobRef and make its output folder."
+        return "Printed, not set up yet"
     if b.status == "Ready for DataHUB":
-        return "The output folder is ready; DataHUB hasn't started exporting into it."
+        return "Waiting for DataHUB"
     if b.status == "Exporting":
         left = f", about {max(1, round(b.eta.total_seconds() / 60))} min left" if b.eta else ""
         return f"DataHUB is exporting: {b.done} of {b.total} layers{left}"
     if b.status == "Stalled":
-        return "DataHUB has made no progress for a while." + (f"\n{b.stall_note}" if b.stall_note else "")
+        return b.stall_note or "No progress for a while"
     if b.status == "Incomplete":
         n = len(b.missing)
         return (f"Exported, but {n} layer{'s have' if n != 1 else ' has'} no packets: "
@@ -234,7 +232,7 @@ def status_tip(b: Build) -> str:
 
 # Grouped by status in workflow order (Stalled, Incomplete and Exported at the
 # bottom), newest first in each.
-DEFAULT_SORT = [(STATUS, Qt.SortOrder.AscendingOrder), (STARTED, Qt.SortOrder.DescendingOrder)]
+DEFAULT_SORT = [(STARTED, Qt.SortOrder.DescendingOrder)]   # newest first
 
 
 class SortProxy(QSortFilterProxyModel):
@@ -284,7 +282,7 @@ class SortProxy(QSortFilterProxyModel):
         if self.machine and self.sourceModel().settings.machine(b.info.serial) != self.machine:
             return False
         if self.text:
-            hay = f"{b.jobref} {b.name} {b.folder_name} {b.data_name} {b.info.mtt}".lower()
+            hay = f"{b.jobref} {b.job} {b.name} {b.folder_name} {b.data_name} {b.info.mtt}".lower()
             return self.text in hay
         return True
 

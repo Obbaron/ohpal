@@ -17,7 +17,7 @@ class Settings:
     input_root: str = "D:\\AMPM"
     output_root: str = "D:\\PROCESSED_DATA_ONLY_JRef_plus_date"
     generator: str = ""          # DataHUB Generator's .exe (AMPM Viewer is found: installed_viewer)
-    open_generator: bool = True  # Ready for DataHUB opens DataHUB Generator too
+    open_generator: bool = True  # Create output folder opens DataHUB Generator too
     stall_minutes: int = 10
     machines: dict = field(default_factory=lambda: dict(DEFAULT_MACHINES))
     # Output folder names: <prefix><n>_<date>_<name> (see ohpal.ampm.datahub.Naming)
