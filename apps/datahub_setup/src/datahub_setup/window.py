@@ -852,7 +852,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Copied the {what}: {text}", 5000)
 
     def remove_quantam(self, kind: str) -> None:
-        """Remove the parts CSV or STL from the output folder (the X on its
+        """Remove the parts CSV or STL from the output folder (the bin on its
         line in the QuantAM card, or the row menu), after asking."""
         b = self.current()
         e = b.export if b is not None else None

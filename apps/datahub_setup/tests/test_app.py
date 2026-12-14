@@ -1339,7 +1339,7 @@ def test_row_menu_actions(win, qapp):
 
 
 def test_remove_quantam_files_and_clear_datastore(win):
-    """The X on a QuantAM line (or the row menu) removes the file after
+    """The bin on a QuantAM line (or the row menu) removes the file after
     asking, saying when AMPM Viewer was set up with it; Clear DataStore
     deletes the viewer's DataStore after asking."""
     w = win

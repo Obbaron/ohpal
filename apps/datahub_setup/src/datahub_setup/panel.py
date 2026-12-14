@@ -764,7 +764,7 @@ class DetailPanel(QScrollArea):
     copy_quantam = pyqtSignal()         # Copy QuantAM files (from a folder sharing its JobRef)
     pop_out = pyqtSignal()              # the Folders card's pop-out icon: the Folders popup
     monitor = pyqtSignal()              # the Folders card's Open DataHUB Monitor
-    remove_quantam = pyqtSignal(str)    # the X on a QuantAM line: "csv" or "stl"
+    remove_quantam = pyqtSignal(str)    # the bin on a QuantAM line: "csv" or "stl"
     copy_started = pyqtSignal()         # copy the BuildStarted file into the output folder
     use_folder = pyqtSignal(str)        # make this output folder (no BuildStarted file) the build's
     viewer = pyqtSignal()
@@ -1147,7 +1147,10 @@ class DetailPanel(QScrollArea):
                          f"&nbsp;&nbsp;<span style='color:{colour if mark == '✗' else C['muted']}'>{info}</span>")
             if not remove:
                 return lab
-            x = tool_button("close", f"Remove {file.name}", "Remove" + remove.capitalize())
+            # a red bin, as the output folder's Delete
+            x = tool_button("trash-can", f"Remove {file.name}", "Remove" + remove.capitalize())
+            x.setIcon(theme.icon("trash-can", theme.C["bad"], 16))
+            x.setStyleSheet(f"QToolButton:hover {{ background: {theme.C['bad_bg']}; }}")
             x.clicked.connect(lambda: self.remove_quantam.emit(remove))
             r = row(lab, x, stretch_at=0)
             r.label = lab                     # (its text, for tests)
