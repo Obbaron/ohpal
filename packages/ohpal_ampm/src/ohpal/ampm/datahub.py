@@ -184,6 +184,14 @@ def _rest_of_name(mtt: str, prefix: str = "JR") -> str:
     return stem.strip("_ -.")
 
 
+def data_folder_stem(folder_name: str) -> str:
+    """A build data folder's name without what the machine adds to the
+    ``.mtt`` name (``.mtt`` and its clock's stamp):
+    ``JR297_OHP_Ti5Cu.mtt_26_11_2025-14_39_58`` -> ``JR297_OHP_Ti5Cu``."""
+    stem = _DATA_DATE_RE.sub("", folder_name or "")
+    return re.sub(r"\.mtt$", "", stem, flags=re.IGNORECASE)
+
+
 def _is_date(token: str) -> bool:
     try:
         d = datetime.strptime(token, "%Y%m%d")  # noqa: DTZ007 - a date, no time
@@ -653,9 +661,17 @@ class Build:
         return self.info.identity
 
     @property
+    def data_stem(self) -> str:
+        """Its build data folder's name without the machine's ``.mtt`` and
+        clock stamp (see :func:`data_folder_stem`)."""
+        return data_folder_stem(self.input_dir.name)
+
+    @property
     def job(self) -> str:
-        """The JobRef in its ``.mtt`` name (the one offered at setup)."""
-        return self.naming.job_in(self.info.mtt)
+        """The JobRef in its build data folder's name (the one offered at
+        setup). Not the ``.mtt``'s: folders get renamed to fix a JobRef, and
+        the folder is what's believed (2026-12-14)."""
+        return self.naming.job_in(self.data_stem)
 
     @property
     def name(self) -> str:
@@ -715,8 +731,8 @@ class Build:
         return max(e.finished_at - e.started_at, timedelta(0))
 
     def suggested_jobref(self) -> str:
-        """The JobRef offered when setting it up: the ``.mtt``'s."""
-        return self.naming.job_in(self.info.mtt)
+        """The JobRef offered when setting it up: its build data folder's."""
+        return self.job
 
     def suggested_date(self) -> str:
         """The date offered when setting it up, as folder names write it: the
@@ -732,11 +748,13 @@ class Build:
         return self.naming.date_text(self.info)
 
     def suggested_name(self) -> str:
-        """The name part offered for its output folder."""
-        return self.naming.default_name(self.info, self.input_dir.name)
+        """The name part offered for its output folder: its build data
+        folder's name without the JobRef, any date and the machine's stamp."""
+        return _rest_of_name(self.data_stem, self.naming.prefix)
 
     def proposed_output_name(self) -> str:
-        return self.naming.output_name(self.info, name=self.suggested_name(), date=self.suggested_date())
+        return self.naming.output_name(self.info, self.suggested_jobref(), self.suggested_name(),
+                                       date=self.suggested_date())
 
 
 def scan(input_root: str | Path, output_root: str | Path, *, stall_minutes: float = 10,
@@ -836,10 +854,8 @@ def match_bare_output(folder: Path, builds) -> Build | None:
     src = export_source(folder)
     if src:
         want = _norm_path(src)
-        hits = [b for b in builds if _norm_path(b.input_dir) == want]
-        if not hits:
-            name = want.rsplit("/", 1)[-1]
-            hits = [b for b in builds if b.input_dir.name.lower() == name]
+        hits = [b for b in builds if _norm_path(b.input_dir) == want] \
+            or [b for b in builds if exported_from(b, src)]
         if len(hits) == 1:
             return hits[0]
         if hits:
@@ -847,6 +863,52 @@ def match_bare_output(folder: Path, builds) -> Build | None:
     hits = [b for b in builds if b.output_dir is None
             and b.proposed_output_name().lower() == folder.name.lower()]
     return hits[0] if len(hits) == 1 else None
+
+
+def exported_from(b: Build, source: str) -> bool:
+    """Whether a DataHUB log's ``From`` folder (see :func:`export_source`) is
+    this build's build data folder: by its full path, else by its name alone
+    (the roots may have moved since)."""
+    if not source:
+        return False
+    want = _norm_path(source)
+    return _norm_path(b.input_dir) == want or b.input_dir.name.lower() == want.rsplit("/", 1)[-1]
+
+
+@dataclass(frozen=True)
+class FolderCheck:
+    """What's in an output folder, to say why it isn't a build's (the setup
+    page's JobRef warning)."""
+
+    has_build_started: bool
+    source: str = ""            # the DataHUB log's From folder ("" for no log)
+
+    @property
+    def source_name(self) -> str:
+        return re.split(r"[\\/]", self.source.rstrip("\\/"))[-1] if self.source else ""
+
+
+def check_output_folder(folder: Path) -> FolderCheck:
+    """Whether ``folder`` has a BuildStarted file, and the build data folder
+    its DataHUB log says it was exported from."""
+    try:
+        has = any(is_build_started(e.name) for e in os.scandir(folder))
+    except OSError:
+        has = False
+    return FolderCheck(has, export_source(folder))
+
+
+def use_output_folder(b: Build, folder: Path) -> Path:
+    """Make ``folder`` (an export with no BuildStarted file) the build's
+    output folder: copies its BuildStarted file in. ``ValueError`` when the
+    folder has one already, or its DataHUB log is another build's."""
+    chk = check_output_folder(folder)
+    if chk.has_build_started:
+        raise ValueError(f"{folder.name} already has a BuildStarted file.")
+    if chk.source and not exported_from(b, chk.source):
+        raise ValueError(f"{folder.name} was exported from {chk.source_name}, not this build.")
+    b.output_dir = folder
+    return copy_build_started(b)
 
 
 def copy_build_started(b: Build) -> Path:

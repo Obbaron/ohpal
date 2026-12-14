@@ -307,6 +307,8 @@ class MainWindow(QMainWindow):
 
         self.panel = DetailPanel(self.settings)
         self.panel.users = self.jobref_users
+        self.panel.inspect = self.inspect_output_folder
+        self.panel.use_folder.connect(self.use_output_folder)
         self.panel.set_up.connect(self.set_up_build)
         self.panel.rename.connect(self.rename_build)
         self.panel.generator.connect(self.open_generator)
@@ -527,6 +529,13 @@ class MainWindow(QMainWindow):
         return dh.jobref_folders(self.settings.output_root, [b.output_dir for b in self.model.builds],
                                  self.settings.naming()).get(jobref, [])
 
+    def inspect_output_folder(self, name: str) -> dh.FolderCheck | None:
+        """What's in an output folder using a JobRef being set up; None for
+        one that's already a build's (a plain repeat)."""
+        if any(b.output_dir is not None and b.output_dir.name == name for b in self.model.builds):
+            return None
+        return dh.check_output_folder(Path(self.settings.output_root) / name)
+
     def _jobref_ok(self, b: dh.Build, typed: str) -> str | None:
         """The JobRef as typed, checked: None when it's refused (not a number)
         or it's a repeat and the user doesn't confirm it."""
@@ -620,6 +629,24 @@ class MainWindow(QMainWindow):
         self.panel.confirm(b.key, "BuildStarted file copied")
         self._rerun(b)
         self.statusBar().showMessage(f"Copied {dest.name} into {b.output_dir.name}.", 8000)
+
+    def use_output_folder(self, name: str) -> None:
+        """Use this folder: make an export with no BuildStarted file (one the
+        app couldn't tie to the build by itself) the build's output folder."""
+        b = self.current()
+        if b is None or b.status != "Not set up" or not name:
+            return
+        b = copy.copy(b)
+        try:
+            dest = dh.use_output_folder(b, Path(self.settings.output_root) / name)
+        except (OSError, ValueError) as exc:
+            chrome.tell(self, "Use this folder", str(exc))
+            return
+        self.panel.confirming.pop(b.key, None)
+        self.panel.confirm(b.key, "BuildStarted file copied", from_text="Create output folder")
+        self._rerun(b)
+        self.statusBar().showMessage(f"Copied {dest.name} into {name}.", 8000)
+        self.rescan()
 
     def open_path(self, path: str) -> None:
         QDesktopServices.openUrl(QUrl.fromLocalFile(path))

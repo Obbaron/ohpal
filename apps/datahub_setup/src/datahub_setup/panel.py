@@ -9,7 +9,14 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ohpal.ampm.datahub import Build, Naming, format_layers, format_size, format_span
+from ohpal.ampm.datahub import (
+    Build,
+    Naming,
+    exported_from,
+    format_layers,
+    format_size,
+    format_span,
+)
 from PyQt6.QtCore import (
     QLineF,
     QObject,
@@ -263,16 +270,26 @@ class JobRefFields(QObject):
     """The JobRef (typed with or without its prefix), the date and the name
     an output folder is named from, as lines of the build's facts (see
     :meth:`place`), with a warning under them when the JobRef is already used
-    in the output root, or the JobRef or date can't be used."""
+    in the output root, or the JobRef or date can't be used. With ``inspect``
+    (setup only: folder name -> FolderCheck), a folder using the JobRef that
+    has no BuildStarted file says so, and why it isn't this build's; when it
+    could be, **Use this folder** offers to claim it (``use``)."""
 
     changed = pyqtSignal()
     submit = pyqtSignal()              # Enter in a field
     left = pyqtSignal()                # Enter, or a changed field left
+    use = pyqtSignal(str)              # Use this folder: its name
 
     def __init__(self, b: Build, naming: Naming, users, jobref: str, date: str, name: str,
-                 parent=None) -> None:
+                 parent=None, inspect=None) -> None:
         super().__init__(parent)
-        self.b, self.naming, self.users = b, naming, users
+        self.b, self.naming, self.users, self.inspect = b, naming, users, inspect
+        self._checks: dict = {}        # folder name -> FolderCheck (read once)
+        self.claimable = ""            # the folder Use this folder would claim
+        self.use_btn = button("Use this folder")
+        self.use_btn.setObjectName("UseFolder")
+        self.use_btn.setToolTip("Copy this build's BuildStarted file into it")
+        self.use_btn.clicked.connect(lambda: self.use.emit(self.claimable))
         self.jobref = self._edit(jobref, "JobRefEdit")
         self.jobref.setPlaceholderText(naming.blank_jobref)
         self.date = self._edit(date, "DateEdit")
@@ -281,6 +298,7 @@ class JobRefFields(QObject):
         self.warning = QLabel()
         self.warning.setObjectName("JobRefWarning")
         self.warning.setWordWrap(True)
+        self.warning_row = row(self.warning, self.use_btn, stretch_at=0)
         self._update()
 
     def _edit(self, text: str, obj: str) -> QLineEdit:
@@ -307,7 +325,7 @@ class JobRefFields(QObject):
         g.addWidget(self.jobref, row + 1, 0)
         g.addWidget(self.date, row + 1, 1)
         g.addWidget(self.name, row + 1, 2, 1, 2)
-        g.addWidget(self.warning, row + 2, 0, 1, 4)
+        g.addWidget(self.warning_row, row + 2, 0, 1, 4)
 
     def value(self) -> tuple[str, str, str]:
         """(JobRef as typed, name, date)."""
@@ -337,6 +355,36 @@ class JobRefFields(QObject):
         own = self.b.output_dir.name if self.b.output_dir is not None else None
         return [n for n in self.users(jr) if n != own] if jr else []
 
+    def _check(self, name: str):
+        if self.inspect is None:
+            return None
+        if name not in self._checks:
+            self._checks[name] = self.inspect(name)
+        return self._checks[name]
+
+    def _used_text(self, jr: str, used: list[str]) -> str:
+        """The warning for a JobRef in use: plain for folders that are
+        builds', and for an export with no BuildStarted file, what's in it
+        (so a folder the app couldn't tie to a build says why)."""
+        plain, notes, could_be = [], [], []
+        for n in used:
+            chk = self._check(n)
+            if chk is None or chk.has_build_started:
+                plain.append(n)
+                continue
+            if not chk.source:
+                why = "and no DataHUB log"
+            elif exported_from(self.b, chk.source):
+                why = "; its DataHUB log is from this build"
+            else:
+                why = f"; exported from {html.escape(chk.source_name)}"
+            notes.append(f"<b>{html.escape(n)}</b> has no BuildStarted file {why}".replace(" ;", ";"))
+            if not chk.source or exported_from(self.b, chk.source):
+                could_be.append(n)
+        self.claimable = could_be[0] if len(could_be) == 1 else ""
+        lines = notes + ([f"<b>{jr}</b> already in use by {html.escape(', '.join(plain))}"] if plain else [])
+        return "<br>".join(f"⚠&nbsp; {x}" for x in lines)
+
     def folder_name(self) -> str:
         jr, name, date = self.value()
         try:
@@ -353,15 +401,17 @@ class JobRefFields(QObject):
             e.setStyleSheet(f"QLineEdit {{ border:1px solid {line or C['drop_line']}; border-radius:5px;"
                             " padding:4px 7px; background: palette(base); }")
         bad = bad_jr or bad_date
+        self.claimable = ""
         if bad:
             self.warning.setText(f"<span style='color:{C['bad']}'>⚠&nbsp; {html.escape(bad)}</span>")
         elif used:
             jr = self.naming.normalise(self.jobref.text())
-            self.warning.setText(f"<span style='color:{C['warn']}'>⚠&nbsp; <b>{jr}</b> already in use by "
-                                 f"{html.escape(', '.join(used))}</span>")
+            self.warning.setText(f"<span style='color:{C['warn']}'>{self._used_text(jr, used)}</span>")
         else:
             self.warning.setText("")
         self.warning.setVisible(bool(bad or used))
+        self.warning_row.setVisible(bool(bad or used))
+        self.use_btn.setVisible(bool(self.claimable))
         self.changed.emit()
 
 
@@ -508,6 +558,7 @@ class DetailPanel(QScrollArea):
     open_path = pyqtSignal(str)
     copied = pyqtSignal(str)            # which path was copied
     copy_started = pyqtSignal()         # copy the BuildStarted file into the output folder
+    use_folder = pyqtSignal(str)        # make this output folder (no BuildStarted file) the build's
     viewer = pyqtSignal()
     browse = pyqtSignal()
     dropped = pyqtSignal(list)          # file paths
@@ -523,6 +574,7 @@ class DetailPanel(QScrollArea):
         self.refusal: dict = {}         # build key -> (title, text): the last refused file
         self.copying: dict = {}         # build key -> (done, total): a file being copied in
         self.users = lambda _jr: []     # JobRef -> the output folders using it (the window's)
+        self.inspect = lambda _name: None   # output folder name -> FolderCheck (the window's)
         self.fields: JobRefFields | None = None
         self.action: QPushButton | None = None     # the panel's main button, if it has one
         self.confirming: dict = {}      # build key -> (text, until): its action button says it's done
@@ -609,7 +661,7 @@ class DetailPanel(QScrollArea):
     def _header(self, v: QVBoxLayout, b: Build) -> None:
         """Title and status, machine and start, the status's bar, any badges."""
         fg, bg = theme.PILL[b.status]
-        # Its JobRef and name: the output folder's once set up, the .mtt's before.
+        # Its JobRef and name: the output folder's once set up, the build data folder's before.
         jobref, name = (b.jobref, b.folder_name) if b.set_up else (b.job, b.suggested_name())
         text = (f"{html.escape(jobref or '-')}&nbsp; <span style='font-weight:400'>"
                 f"{html.escape(breakable(name))}</span>")
@@ -791,7 +843,8 @@ class DetailPanel(QScrollArea):
     def _setup(self, v: QVBoxLayout, b: Build, keep) -> None:
         naming = self.settings.naming()
         jr, name, date = keep or (b.suggested_jobref(), b.suggested_name(), b.suggested_date())
-        self.fields = JobRefFields(b, naming, self.users, jr, date, name)
+        self.fields = JobRefFields(b, naming, self.users, jr, date, name, inspect=self.inspect)
+        self.fields.use.connect(self.use_folder)
         v.addWidget(self._facts(b, self.fields))
         v.addWidget(section("Folders", self._data_row(b), "folders"))
         go = self._big_button(v, "Create output folder", "SetUp")

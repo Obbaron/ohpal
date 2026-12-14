@@ -588,3 +588,42 @@ def test_suggested_date_from_the_build_data_folder(tmp_path):
     assert dh.Naming(date="YYYY-MM-DD").output_name(b.info, date="2026-02-01").startswith("JR331_2026-02-01")
     dat_build(tmp_path / "in2", "1QHY97/odd folder")
     assert one(tmp_path / "in2", tmp_path / "out", now=NOW).suggested_date() == "20260612", "startTime's"
+
+
+def test_jobref_and_name_from_the_build_data_folder(tmp_path):
+    """Until it's set up, a build's JobRef and name come from its build data
+    folder's name (renamed to fix a JobRef: JR297 here), not the .mtt's
+    (JR293); then from its output folder's name."""
+    dat_build(tmp_path / "in", "1QJ059/JR297_OHP_Ti5Cu.mtt_26_11_2025-14_39_58",
+              mtt="JR293_OHP_Ti5Cu.mtt")
+    b = one(tmp_path / "in", tmp_path / "out", now=NOW)
+    assert b.info.mtt == "JR293_OHP_Ti5Cu.mtt" and b.data_stem == "JR297_OHP_Ti5Cu"
+    assert (b.job, b.suggested_jobref(), b.suggested_name()) == ("JR297", "JR297", "OHP_Ti5Cu")
+    assert b.proposed_output_name() == "JR297_20251126_OHP_Ti5Cu"
+    o = dh.create_output_folder(b, tmp_path / "out", "JR300_20251126_Renamed")
+    b = one(tmp_path / "in", tmp_path / "out", now=NOW)
+    assert b.output_dir == o and (b.jobref, b.folder_name) == ("JR300", "Renamed")
+    assert dh.data_folder_stem("JR324_Ti0.5Cu_OHP.mtt_14_05_2026-15_54_13") == "JR324_Ti0.5Cu_OHP"
+    assert dh.data_folder_stem("odd folder") == "odd folder"
+
+
+def test_check_and_use_an_output_folder(tmp_path):
+    """An export with no BuildStarted file the scan couldn't tie to a build:
+    what's in it, and claiming it (refused when its log is another build's,
+    or it has a BuildStarted file already)."""
+    d = dat_build(tmp_path / "in")
+    b = one(tmp_path / "in", tmp_path / "out", now=NOW)
+    nolog = bare_output(tmp_path / "out", "no log here")
+    other = bare_output(tmp_path / "out", "another build's", source="D:\\AMPM\\x\\elsewhere")
+    ours = bare_output(tmp_path / "out", "ours, moved", source="E:\\old\\" + d.name)
+    assert dh.check_output_folder(nolog) == dh.FolderCheck(False, "")
+    chk = dh.check_output_folder(other)
+    assert not chk.has_build_started and chk.source_name == "elsewhere"
+    assert not dh.exported_from(b, chk.source) and dh.exported_from(b, str(d))
+    assert dh.exported_from(b, dh.check_output_folder(ours).source), "by name: the roots moved"
+    with pytest.raises(ValueError, match="exported from elsewhere"):
+        dh.use_output_folder(b, other)
+    dest = dh.use_output_folder(b, nolog)
+    assert dest.parent == nolog and b.output_dir == nolog and dh.check_output_folder(nolog).has_build_started
+    with pytest.raises(ValueError, match="already has a BuildStarted file"):
+        dh.use_output_folder(b, nolog)

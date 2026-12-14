@@ -31,9 +31,9 @@ TICK, CROSS, NONE = "✓", "✗", "-"
 
 # What each column is (its header's tooltip).
 HEADER_TIPS = [
-    "JobRef: from the .mtt until the build is set up, then from its output folder's name",
+    "JobRef: from the build data folder's name until the build is set up, then the output folder's",
     "When the print started (startTime in the build's BuildStarted file)",
-    "From the .mtt until the build is set up, then from its output folder's name",
+    "From the build data folder's name until the build is set up, then the output folder's",
     "The printer, by the names set in Settings",
     None,   # (the status pills say it)
     "Layers exported, of the layers printed",
@@ -120,12 +120,12 @@ class BuildsModel(QAbstractTableModel):
 
     def _text(self, b: Build, c: int) -> str:
         e = b.export
-        if c == JOB:      # the .mtt's until it's set up, then its output folder's
+        if c == JOB:      # the build data folder's until it's set up, then the output folder's
             return (b.jobref if b.set_up else b.job) or NONE
         if c == STARTED:
             return started_text(b)
         if c == NAME:
-            return (b.folder_name or b.name) if b.set_up else b.suggested_name()
+            return (b.folder_name or NONE) if b.set_up else (b.suggested_name() or NONE)
         if c == MACHINE:
             return self.settings.machine(b.info.serial)
         if c == STATUS:
@@ -164,12 +164,8 @@ class BuildsModel(QAbstractTableModel):
         if c == STARTED:
             return b.info.start_local.strftime("Started %A %d %B %Y, %H:%M:%S")
         if c == NAME:
-            tip = b.info.mtt or "(no .mtt name)"
-            if b.set_up:
-                tip = f"{b.output_dir.name}\n.mtt: {tip}"
-            else:
-                tip = f"{tip}\nBuild data folder: {b.input_dir.name}"
-            return tip
+            folder = b.output_dir.name if b.set_up else b.input_dir.name
+            return f"{folder}\n.mtt: {b.info.mtt or '(none)'}"
         if c == MACHINE:
             return f"Serial number {b.info.serial}"
         if c == STATUS:

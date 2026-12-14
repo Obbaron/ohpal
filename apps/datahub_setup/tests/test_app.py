@@ -79,7 +79,8 @@ def test_list(win):
                                           for r in range(w.proxy.rowCount()))) if b}
     assert badged == {"JR299"}, "JR331's clock is 11 h out: not a badge; a repeated JobRef: not marked"
     name = w.proxy.index(rows(w).index("JR351"), NAME).data(Qt.ItemDataRole.ToolTipRole)
-    assert "Build data folder: " in name, "not set up: its build data folder's name too"
+    assert name.startswith("JR351_SP_Walls.mtt_") and "\n.mtt: JR351_SP_Walls.mtt" in name, \
+        "not set up: its build data folder's name, and the .mtt"
     assert w.counts.text() == "9 builds  ·  1 printing  ·  1 exporting  ·  1 stalled  ·  1 incomplete"
     assert "GB free" in w.free_label.text()
 
@@ -673,7 +674,8 @@ def test_tooltips(win):
         return w.proxy.index(row, col).data(tip)
 
     assert cell("JR331", NAME).endswith("\n.mtt: LNC_JR331_20260612.mtt"), "the full .mtt name"
-    assert cell("JR351", NAME).startswith("JR351_SP_Walls.mtt\nBuild data folder: JR351_SP_Walls.mtt_")
+    assert cell("JR351", NAME).startswith("JR351_SP_Walls.mtt_13_12_2026")
+    assert cell("JR351", NAME).endswith("\n.mtt: JR351_SP_Walls.mtt")
     assert cell("JR331", JOB).startswith("Build data: ") and "\nOutput: " in cell("JR331", JOB)
     assert cell("JR351", JOB).endswith("Output folder not made yet")
     assert "JR299" in rows(w) and cell("JR299", JOB).endswith("The same build is in 2 build data folders")
@@ -1020,3 +1022,41 @@ def test_facts_print_time_and_size(win):
     assert shown() == {"PrintTime": "13 min", "ExportTime": "9 min"}
     w.select(key(w, "JR299"))                       # exported before the app: no log
     assert shown()["ExportTime"] == "-"
+
+
+def test_an_export_the_app_couldnt_place(win):
+    """A folder using the JobRef that has no BuildStarted file says what's
+    in it, not just "in use"; Use this folder makes it the build's (only
+    when its DataHUB log isn't another build's)."""
+    import tree
+
+    w = win
+    out = Path(w.settings.output_root)
+    o = out / "JR351_02062026"                  # no log; not named as the app would
+    o.mkdir()
+    tree.packets(o, range(1, 61))
+    other = out / "JR351_old"
+    other.mkdir()
+    (other / "BuildTokens_20260101-100000.log").write_text(
+        "1\t2026-01-01T10:00:00+00:00\tid\tFrom <D:\\AMPM\\1QHY97\\Someone_else.mtt_01_01_2026-10_00_00>\n")
+    w.rescan()
+    w.select(key(w, "JR351"))
+    f = w.panel.fields
+    text = f.warning.text()
+    assert "<b>JR351_02062026</b> has no BuildStarted file and no DataHUB log" in text
+    assert "<b>JR351_old</b> has no BuildStarted file; exported from Someone_else.mtt_01_01_2026-10_00_00" in text
+    assert "already in use" not in text
+    assert not f.use_btn.isHidden() and f.claimable == "JR351_02062026"
+    f.use_btn.click()
+    b = w.build_for(key(w, "JR351"))
+    assert b.output_dir == o and not b.no_build_started and b.status == "Exported"
+    assert any(x.name.startswith("BuildStarted") for x in o.iterdir())
+    assert "Copied" in w.statusBar().currentMessage()
+
+
+def test_use_this_folder_not_offered_for_another_builds(win):
+    """A folder that is another build's output folder is a plain repeat."""
+    w = win
+    w.select(key(w, "JR350r"))                  # JR350's .mtt again: JR350's folder uses it
+    f = w.panel.fields
+    assert "already in use by" in f.warning.text() and f.use_btn.isHidden()
